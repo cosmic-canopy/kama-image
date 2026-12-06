@@ -25,8 +25,8 @@ image format). Its first users:
 **Seeded on 2026-11-14 with `kama seed` on kama 0.9.947+gf919c10e; built on 0.9.949, kyoten's pin.** IMG-1, PNG
 decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-3, coverage-guided fuzzing, is
 next in this package ([ROADMAP.md](ROADMAP.md)), and its first user, `@kama/graphics`' goldens, can write and read
-PNGs. Whether it is a first-party package, as kama ruled `@kama/graphics` one (KR-309), is kama's to rule; the owner
-relays the question.
+PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
+published (2026-12-06).
 
 **A short design pass comes before any code,** as `@kama/graphics`' and `@kama/audio`'s did. Each question is measured
 first where it can be, then asked of the owner in full: the problem, an example, the options and the production

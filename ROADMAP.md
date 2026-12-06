@@ -37,9 +37,3 @@ PNG is whole, decoded and encoded: [SPEC.md](SPEC.md) § PNG and § PNG encoding
 | IMG-10 | **APNG's frames**, past the default image the decoder gives | [decided, 3](AGENTS.image.md#decided) |
 | IMG-11 | **JPEG XL** | [decided, 3](AGENTS.image.md#decided) |
 | IMG-12 | **The long tail**, each when a program pulls it: GIF, TGA, BMP, DDS, QOI, TIFF | [decided, 3](AGENTS.image.md#decided) |
-
-## ALONGSIDE
-
-| id | item | why |
-|---|---|---|
-| IMG-13 | **The first publish**: `tests/` green on every target the package claims, once kama rules whether it is first-party | [detail](ROADMAP_DETAIL.md#publish) |

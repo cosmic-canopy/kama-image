@@ -5,6 +5,8 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] — 2026-12-06
+
 ### Added
 
 - `Image`: a pixel format named as WebGPU names its texture formats, an alpha mode, a colour space and typed samples,

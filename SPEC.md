@@ -12,8 +12,8 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
   chunks written back, the same bytes on every target.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
-to the filter libpng's writer chooses for each row, natively on Windows (debug and release) and on wasm under node. Not
-published.
+to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
+macOS and Linux with kama 0.9.1073, and on macOS with 0.9.949, the floor. Published as 0.1.0 (2026-12-06).
 
 ## Using it
 
