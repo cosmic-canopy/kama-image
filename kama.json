@@ -9,7 +9,7 @@
   "kama": ">=0.9.949",
   "publish": {
     "exclude": [
-      ".claude/", "AGENTS.md", "AGENTS.package.md", "AGENTS.image.md", "CLAUDE.md", "KAMA_GAPS.md"
+      ".claude/", "AGENTS.md", "AGENTS.package.md", "AGENTS.image.md", "CLAUDE.md", "KAMA_GAPS.md", "RESEARCH.md", "tools/"
     ]
   },
   "modules": {
