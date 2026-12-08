@@ -1,0 +1,152 @@
+name: ci
+
+# @kama/image's gate, tools/test.sh, on GitHub's hosted runners, Linux, Windows and macOS, on main's newest commit. Each leg
+# builds the kama .kama-version pins, and no other (kyoten's web-and-native.md § Decided, 2026-12-08, the owner: "We
+# should only test against the bumped kama version for each project"), kept in the Actions cache by its commit, so a
+# runner builds it once a bump; then emsdk and node for the wasm legs, and the gate as it stands. Each FAIL line is an
+# annotation, readable without signing in, carrying the output printed after it (.github/annotate.awk, kyoten's).
+
+# A newer push cancels the run before it, as kama's and kyoten's CI do: the latest run is what matters (the owner,
+# 2026-12-08). A change to docs alone runs nothing, but to the roadmap, which the gate holds (tools/check-roadmap.sh).
+on:
+  push:
+    branches: [main]
+    paths: ['**', '.github/**', '.kama-version', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md']
+  pull_request:
+    branches: [main]
+    paths: ['**', '.github/**', '.kama-version', '!**/*.md', 'ROADMAP.md', 'ROADMAP_DETAIL.md']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: gate (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-26.04, name: linux-x64, shell: bash }
+          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}' }
+          - { os: macos-26, name: macos-arm64, shell: bash }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+        working-directory: kama-image
+    steps:
+      # The whole history: tools/check-roadmap.sh reads ROADMAP.md's, so no row id is ever issued twice.
+      - uses: actions/checkout@v7
+        with: { path: kama-image, fetch-depth: 0 }
+
+      # The pin's commit is the cache's key: a runner builds kama once a bump, and restores it after.
+      - name: The kama .kama-version pins
+        id: pin
+        shell: bash
+        run: |
+          echo "version=$(sed -n 's/^KAMA_VERSION=//p' .kama-version)" >> "$GITHUB_OUTPUT"
+          echo "build=$(sed -n 's/^KAMA_BUILD=//p' .kama-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: kama-pin
+          key: kama-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.build }}
+
+      # On Windows the gate runs in msys2 UCRT64, as on the machine that develops it, with the Windows PATH inherited
+      # so emsdk's and node's own setup steps reach it.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            make bison flex diffutils git curl mingw-w64-ucrt-x86_64-clang
+
+      # apt only when the image lacks a tool, as kama's CI does (Ubuntu's archive once failed from the runners for hours).
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          miss=
+          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+
+      # Homebrew's bison and flex, which kama's build alone wants: none on a cache hit.
+      - name: Tools (macOS)
+        if: runner.os == 'macOS' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          brew untap aws/tap 2>/dev/null || true
+          brew install bison flex
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
+
+      # The pin, made as kyoten's AGENTS.kyoten.md § Build makes it: a clean clone of kama at the commit, built, its
+      # binary copied with the trees it reads, and cached at once, so a red gate keeps it.
+      - name: kama at the commit .kama-version names
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          build="${{ steps.pin.outputs.build }}"
+          git clone -q --filter=blob:none --no-checkout https://github.com/cosmic-canopy/kama.git ../kama
+          git -C ../kama checkout -q "${build#g}"
+          make -C ../kama -j4 > ../kama-build.log 2>&1 || { tail -n 30 ../kama-build.log; exit 1; }
+          plat="$(sh ../kama/tools/platform.sh)"
+          mkdir -p ../kama-pin
+          cp "../kama/out/$plat/"kama* ../kama-pin/
+          cp -R ../kama/lib ../kama/include ../kama/prelude ../kama-pin/
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: kama-pin
+          key: kama-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.build }}
+
+      # The gate takes $KAMA, and says nothing of a compiler that is not the pin, so this step does.
+      - name: KAMA, the pin
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          kama="$(cd ../kama-pin && pwd)/kama$exe"
+          got="$("$kama" --version)"
+          want="kama ${{ steps.pin.outputs.version }}+${{ steps.pin.outputs.build }}"
+          echo "$got"
+          [ "$got" = "$want" ] || { echo "::error title=kama (${{ matrix.name }})::the pin runs '$got', not '$want'"; exit 1; }
+          echo "KAMA=$kama" >> "$GITHUB_ENV"
+
+      - uses: emscripten-core/setup-emsdk@v16
+        with: { version: 7.0.3 }
+      - uses: actions/setup-node@v7
+        with: { node-version: '24' }
+
+      # Each FAIL line is also an annotation as it is printed, carrying the run's own output after it (GitHub keeps ten
+      # a step). A wasm leg with no emcc or node is skipped where a machine lacks them; here it would test nothing.
+      - name: The gate, tools/test.sh
+        timeout-minutes: 120
+        run: |
+          set -o pipefail
+          for t in emcc node; do
+            command -v "$t" >/dev/null || { echo "::error title=gate (${{ matrix.name }})::no $t on PATH, so the wasm legs would be skipped"; exit 1; }
+          done
+          tools/test.sh 2>&1 | tee ../gate.log | awk -v title="gate (${{ matrix.name }})" -f .github/annotate.awk
+
+      # What failed, as annotations: a setup step's last lines when the gate never started, else the gate's FAIL lines
+      # and its last lines; and the gate's end in the summary.
+      - name: What failed
+        if: failure()
+        run: |
+          enc() { awk 'BEGIN { ORS = "%0A" } { gsub(/%/, "%25"); sub(/[[:cntrl:]]+$/, ""); print }'; }
+          if [ ! -f ../gate.log ]; then
+            [ -f ../setup.log ] && echo "::error title=setup (${{ matrix.name }}) its last lines::$(tail -n 25 ../setup.log | cut -c1-150 | enc)"
+            exit 0
+          fi
+          echo "::error title=gate (${{ matrix.name }}) FAIL lines::$(grep -E '^(FAIL|test: |check-roadmap: )' ../gate.log | head -25 | cut -c1-150 | enc)"
+          echo "::error title=gate (${{ matrix.name }}) its last lines::$(tail -n 25 ../gate.log | cut -c1-150 | enc)"
+      - name: The gate's end
+        if: always()
+        run: |
+          [ -f ../gate.log ] || exit 0
+          { echo '```'; tail -n 40 ../gate.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
