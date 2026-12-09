@@ -13,6 +13,11 @@ and the history is the git log.
 
 **Next id: IMG-14**
 
+**Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
+pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
+<date>*, pushed before the work starts; the others leave it alone, and the claim goes when the row ships or is
+released.
+
 **The order is the owner's** (2026-11-14, AGENTS.image.md § Decided, 3): "we roadmap them all and do what you recommend
 now". Every format is a module a program imports, so a page carries only the formats it uses.
 
