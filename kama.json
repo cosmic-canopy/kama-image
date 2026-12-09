@@ -6,7 +6,7 @@
   "repository": "https://github.com/cosmic-canopy/kama-image",
   "keywords": ["image", "png", "codec", "decode", "encode"],
   "kind": "library",
-  "kama": ">=0.9.1085",
+  "kama": ">=0.9.1103",
   "publish": {
     "exclude": [
       ".claude/", "AGENTS.md", "AGENTS.package.md", "AGENTS.image.md", "CLAUDE.md", "KAMA_GAPS.md", "RESEARCH.md", "tools/"

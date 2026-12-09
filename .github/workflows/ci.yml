@@ -118,7 +118,7 @@ jobs:
           echo "KAMA=$kama" >> "$GITHUB_ENV"
 
       - uses: emscripten-core/setup-emsdk@v16
-        with: { version: 7.0.3 }
+        with: { version: 7.0.4 }
       - uses: actions/setup-node@v7
         with: { node-version: '24' }
 
