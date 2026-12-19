@@ -86,14 +86,25 @@ jobs:
           echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
 
       # The pin, made as kyoten's AGENTS.kyoten.md § Build makes it: a clean clone of kama at the commit, built, its
-      # binary copied with the trees it reads, and cached at once, so a red gate keeps it.
+      # binary copied with the trees it reads, and cached at once, so a red gate keeps it. The clone is tried three
+      # times, each from nothing: a connection to GitHub that never opens fails after curl's 300 s, which git gives no
+      # setting to shorten (@kama/graphics' CI, 2026-12-18 and 19, three legs), and a transfer that stalls, under 1 KB/s
+      # for 60 s, is ended rather than waited on.
       - name: kama at the commit .kama-version names
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           exec > >(tee -a ../setup.log) 2>&1
           build="${{ steps.pin.outputs.build }}"
-          git clone -q --filter=blob:none --no-checkout https://github.com/cosmic-canopy/kama.git ../kama
-          git -C ../kama checkout -q "${build#g}"
+          export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+          for try in 1 2 3; do
+            rm -rf ../kama
+            if git clone -q --filter=blob:none --no-checkout https://github.com/cosmic-canopy/kama.git ../kama \
+                && git -C ../kama checkout -q "${build#g}"; then
+              break
+            fi
+            [ "$try" != 3 ] || { echo "::error title=kama (${{ matrix.name }})::cloning kama failed three times"; exit 1; }
+            echo "::warning title=kama (${{ matrix.name }})::cloning kama failed, try $try of 3; trying again"
+          done
           make -C ../kama -j4 > ../kama-build.log 2>&1 || { tail -n 30 ../kama-build.log; exit 1; }
           plat="$(sh ../kama/tools/platform.sh)"
           mkdir -p ../kama-pin
