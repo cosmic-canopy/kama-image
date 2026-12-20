@@ -10,6 +10,30 @@ never ends the program, a module per format, and an encoder whose bytes depend o
 row is test-first: a change starts with a test that fails without it, and a case green on its first run is proved by
 mutation.
 
+<a id="header"></a>
+## IMG-14: a header read
+
+**What drives it:** kyoten's rendering.md § Decided, 2026-12-20, the owner: `@kama/graphics`' glTF loader names
+glTF-Validator's six image rules that read an image (its size not a power of two, its format unrecognized, broken, cut
+short or not the declared one, and colour, pixel-aspect or animation features) from facts this package reads, rather
+than from header readers of its own or a whole decode at parse. The validator reads headers alone
+(`lib/src/data_access/image_decoder.dart` at `40a561d`), as glTF-Transform's `ImageUtils` does. KTX2's header too, as
+the owner decided the same day that a KTX2 image is recognized where a glTF file lists `KHR_texture_basisu`.
+
+- **What it builds:**
+  - a format told by its signature, as the validator's `detectCodec` tells PNG, JPEG, WebP and KTX2;
+  - each format module's read of its header, never its pixels: PNG to its first IDAT (IHDR, tRNS, cHRM, sRGB, gAMA,
+    iCCP and pHYs), JPEG to its frame header (size, bits and channels), WebP its first chunk (VP8, VP8L or VP8X, with
+    its animation and ICC flags), and KTX2 its header (`pixelWidth`, `pixelHeight` and the rest);
+  - reading as strict as a decode, within limits, never ending the program (decision 2): a header cut short, broken or
+    of a format it does not know is an `ImageError` naming the byte.
+- **On every leg in kama, the web included:** a header read decodes nothing, so decision 5's browser decoders do not
+  reach it, and it costs a page only the modules it imports.
+- **Its questions:** the type the facts come in, beside `Image`'s `PixelFormat` and `ColorSpace` (decision 1), and
+  whether PNG's decode reads its header through it.
+- **Done:** each format's facts as the validator's `ImageInfo` gives them on its own cases, KTX2's as its specification
+  and glTF-Transform's `KTX2ImageUtils.getSize` read them, each refusal named.
+
 <a id="fuzz"></a>
 ## IMG-3: coverage-guided fuzzing, a stopgap
 
