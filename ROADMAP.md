@@ -33,7 +33,7 @@ PNG is whole, decoded and encoded: [SPEC.md](SPEC.md) § PNG and § PNG encoding
 
 | id | item | why |
 |---|---|---|
-| IMG-14 | **A header read**: a format's facts from its first bytes, no pixels decoded: its format by signature, size, channels, and colour, pixel-aspect and animation flags; PNG, JPEG, WebP and KTX2, for `@kama/graphics`' glTF image rules (GFX-2) | [detail](ROADMAP_DETAIL.md#header) |
+| IMG-14 | *Claimed: Linux box, 2026-12-20.* **A header read**: a format's facts from its first bytes, no pixels decoded: its format by signature, size, channels, and colour, pixel-aspect and animation flags; PNG, JPEG, WebP and KTX2, for `@kama/graphics`' glTF image rules (GFX-2) | [detail](ROADMAP_DETAIL.md#header) |
 
 ## LATER: the formats `@kama/graphics` pulls, in its order
 
