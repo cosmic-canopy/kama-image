@@ -5,6 +5,8 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] — 2026-12-21
+
 ### Added
 
 - `image::png::readHeader` and `PngHeader`: a PNG's facts to its first `IDAT`, no pixel decoded: its size, depth,

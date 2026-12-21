@@ -27,7 +27,8 @@ decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole.
 PNG, JPEG, WebP and KTX2, with `image::header::readHeader`, for `@kama/graphics`' glTF image rules (kyoten's rendering.md
 § Decided, 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
-published (2026-12-06). The manifest says 0.1.1, the header reads, ahead of the registry until it is published (§ Build).
+published (2026-12-06). 0.1.1, the header reads, is released (2026-12-21, tagged `v0.1.1`), and the owner publishes it
+from the Mac (§ Build).
 
 **A short design pass comes before any code,** as `@kama/graphics`' and `@kama/audio`'s did. Each question is measured
 first where it can be, then asked of the owner in full: the problem, an example, the options and the production
