@@ -9,7 +9,7 @@ import {
     image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::Primaries, image::Transfer,
     image::DecodeOptions,
     image::jpeg::readHeader as readJpegHeader, image::jpeg::JpegHeader,
-    image::header::readHeader,
+    image::header::readHeader, image::header::formatOf,
     Run, expect,
 };
 
@@ -445,6 +445,12 @@ fn void stricter(ref Run run) {
 // The same files read as any format: a JPEG's info.
 fn void asAny(ref Run run) {
     DynamicArray<uint8> none = DynamicArray.empty();
+    {
+        DynamicArray<uint8> j = plain(before: none, count: 3);
+        Optional<ImageFormat> f = formatOf(bytes: j.view());
+        bool named = match (f) { case Some(value: v): v == ImageFormat::Jpeg; case None: false; };
+        expect(run: ref run, name: "formatOf names a JPEG the header read reads", held: named, why: "not JPEG");
+    }
     {
         string name = "a JPEG's info: its format, its size, colour as 3 channels, no alpha, no colour space and one frame";
         DynamicArray<uint8> j = plain(before: none, count: 3);

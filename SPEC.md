@@ -150,6 +150,13 @@ module of its own, so a program that reads headers imports no decoder.
 - **Refused:** an empty file as `Truncated` at byte 0; a first byte no format's signature starts with as `Signature` at
   byte 0; past it, as that format's own header read refuses the file, kind, byte and chunk.
 
+`image::header::formatOf(bytes:) -> Optional<ImageFormat>` names the format whose whole signature a file starts with,
+reading no header: a PNG's eight bytes, JPEG's `FF D8 FF`, and WebP's `RIFF`, four bytes of any value and `WEBPVP`, as
+WHATWG's MIME Sniffing matches an image type (§ 6.1), and KTX2's twelve-byte identifier; none for anything else, a file
+shorter than its signature among them. It is the format a file claims, which a caller holds a declared media type to
+(glTF's data uri, whose declared type glTF-Validator holds to its content's signature); `readHeader` may still refuse a
+file it names.
+
 ## PNG
 
 `image::png::decode(bytes:, options:) -> Result<Image, ImageError>`:

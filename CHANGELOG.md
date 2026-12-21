@@ -27,6 +27,8 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `KTXanimData` animation; and as an `ImageInfo`, the channels, bits and alpha its DFD's samples give and its colour
   space. Refused as libktx refuses it, and stricter in five places where libktx reads other bytes than the file names
   or has no single answer; `ImageFormat::Ktx2`, read by `image::header::readHeader` from a first byte of `0xAB`.
+- `image::header::formatOf`: the format whose whole signature a file starts with, no header read, as WHATWG's MIME
+  Sniffing matches an image type and by KTX2's identifier, for holding a declared media type to a file's content.
 
 ### Changed
 

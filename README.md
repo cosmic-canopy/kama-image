@@ -38,7 +38,7 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 | module | what it holds |
 |---|---|
 | `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `ImageInfo` and `ImageFormat` |
-| `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported |
+| `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported; `formatOf`: the format a signature names |
 | `image::jpeg` | `readHeader` and `JpegHeader`: a JPEG's facts to its frame header |
 | `image::ktx2` | `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
 | `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |

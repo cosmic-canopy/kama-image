@@ -14,7 +14,7 @@ import {
     image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::Primaries, image::Transfer,
     image::DecodeOptions,
     image::ktx2::readHeader as readKtx2Header, image::ktx2::Ktx2Header, image::ktx2::Ktx2Supercompression,
-    image::header::readHeader,
+    image::header::readHeader, image::header::formatOf,
     Run, expect, Ktx2Table, fillKtx2Expected,
 };
 
@@ -612,6 +612,28 @@ fn void flipsAndCuts(ref Run run) {
     flipsAndCutsOf(run: ref run, name: "crafted/animation.ktx2");
 }
 
+// `formatOf` on every KTX2 fixture: KTX2 where the header read reads it or refuses it past the identifier, and none
+// where it refuses it at the identifier, a KTX 1's or one cut inside it.
+fn void formatOfAgrees(ref Run run, const ref Ktx2Table t) {
+    string differ = "";
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        DynamicArray<uint8> file = fixture(name: name);
+        Result<ImageInfo, ImageError> r = readHeader(bytes: file.view(), options: DecodeOptions.defaults());
+        bool want = match (r) {
+            case Ok(value: _): true;
+            case Err(error: e): !(e.kind() == ImageErrorKind::Signature || (e.kind() == ImageErrorKind::Unsupported && e.at() == 5)
+                                  || (e.kind() == ImageErrorKind::Truncated && e.at() < 12));
+        };
+        Optional<ImageFormat> f = formatOf(bytes: file.view());
+        bool named = match (f) { case Some(value: v): v == ImageFormat::Ktx2; case None: false; };
+        bool none = f.isNone();
+        if (file.length() == 0 || named != want || (!want && !none)) { differ = differ + " ${name}: KTX2 ${named}, read ${want};"; }
+    }
+    expect(run: ref run, name: "formatOf names KTX2 where the header read reads it past the identifier, and none where it is refused there",
+           held: t.count() > 0 && differ.isEmpty(), why: differ);
+}
+
 fn void ktx2HeaderCases(ref Run run) {
     Ktx2Table t = Ktx2Table.make();
     fillKtx2Expected(t: ref t);
@@ -621,5 +643,6 @@ fn void ktx2HeaderCases(ref Run run) {
     libktxAnswers(run: ref run, t: t);
     formats(run: ref run, t: t);
     asAny(run: ref run);
+    formatOfAgrees(run: ref run, t: t);
     flipsAndCuts(run: ref run);
 }

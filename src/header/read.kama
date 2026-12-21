@@ -1,19 +1,21 @@
 // image::header: a file's facts, whatever its format (IMG-14; AGENTS.image.md § Decided, 6). It tells the format by its
 // signature's first byte, then that format's own header read checks the rest of the signature and reads the header,
 // no pixel decoded, so a refusal is that reader's, naming its byte. A program that reads headers imports no decoder.
+// `formatOf` names the format a whole signature claims, reading no header.
 //
 //   Result<ImageInfo, ImageError> r = readHeader(bytes: file.view(), options: DecodeOptions.defaults());
+//   Optional<ImageFormat> f = formatOf(bytes: file.view());
 
 import {
     std::collections::ConstView,
-    image::ImageError, image::ImageErrorKind, image::ImageInfo, image::DecodeOptions,
+    image::ImageError, image::ImageErrorKind, image::ImageInfo, image::ImageFormat, image::DecodeOptions,
     image::png::readHeader as readPngHeader, image::png::PngHeader,
     image::jpeg::readHeader as readJpegHeader, image::jpeg::JpegHeader,
     image::webp::readHeader as readWebpHeader, image::webp::WebPHeader,
     image::ktx2::readHeader as readKtx2Header, image::ktx2::Ktx2Header,
 };
 
-export { readHeader };
+export { readHeader, formatOf };
 
 // The facts of the file in `bytes`, held to `options`' limits as a decode holds it. A file of no format this package
 // reads is refused as `Signature` at its first byte, and an empty one as `Truncated` there.
@@ -48,4 +50,29 @@ fn Result<ImageInfo, ImageError> readHeader(ConstView<uint8> bytes, const ref De
         };
     }
     return Result::Err(error: ImageError.make(kind: ImageErrorKind::Signature, at: 0, chunk: 0));
+}
+
+// The format whose signature `bytes` starts with, none where it starts with none this package reads: a PNG's eight
+// bytes, JPEG's FF D8 FF and WebP's `RIFF`, four bytes of any value and `WEBPVP`, as WHATWG's MIME Sniffing matches an
+// image type (§ 6.1), and KTX2's twelve-byte identifier. No header is read, so `readHeader` may still refuse a file it
+// names: this is the format a file claims, which a caller holds a declared media type to.
+fn Optional<ImageFormat> formatOf(ConstView<uint8> bytes) {
+    InlineArray<uint8>#(8) png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    InlineArray<uint8>#(3) jpeg = [0xFF, 0xD8, 0xFF];
+    InlineArray<uint8>#(14) webp = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50];
+    InlineArray<uint8>#(12) ktx2 = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+    isize n = bytes.length();
+    bool isPng = n >= 8;
+    for (isize i = 0; i < 8 && isPng; i = i + 1) { if (bytes[i] != png[i]) { isPng = false; } }
+    if (isPng) { return Optional::Some(value: ImageFormat::Png); }
+    bool isJpeg = n >= 3;
+    for (isize i = 0; i < 3 && isJpeg; i = i + 1) { if (bytes[i] != jpeg[i]) { isJpeg = false; } }
+    if (isJpeg) { return Optional::Some(value: ImageFormat::Jpeg); }
+    bool isWebp = n >= 14;
+    for (isize i = 0; i < 14 && isWebp; i = i + 1) { if ((i < 4 || i >= 8) && bytes[i] != webp[i]) { isWebp = false; } }
+    if (isWebp) { return Optional::Some(value: ImageFormat::WebP); }
+    bool isKtx2 = n >= 12;
+    for (isize i = 0; i < 12 && isKtx2; i = i + 1) { if (bytes[i] != ktx2[i]) { isKtx2 = false; } }
+    if (isKtx2) { return Optional::Some(value: ImageFormat::Ktx2); }
+    return Optional::None;
 }

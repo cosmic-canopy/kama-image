@@ -10,7 +10,7 @@ import {
     image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::Primaries, image::Transfer,
     image::DecodeOptions, image::chunkCode,
     image::webp::readHeader as readWebpHeader, image::webp::WebPHeader,
-    image::header::readHeader,
+    image::header::readHeader, image::header::formatOf,
     Run, expect,
 };
 
@@ -663,6 +663,12 @@ fn void infoIs(ref Run run, const ref string name, const ref DynamicArray<uint8>
 
 // The same files read as any format: a WebP's info.
 fn void asAny(ref Run run) {
+    {
+        DynamicArray<uint8> w = riff(chunks: lossy(width: 6, height: 4));
+        Optional<ImageFormat> f = formatOf(bytes: w.view());
+        bool named = match (f) { case Some(value: v): v == ImageFormat::WebP; case None: false; };
+        expect(run: ref run, name: "formatOf names a WebP the header read reads", held: named, why: "not WebP");
+    }
     infoIs(run: ref run, name: "a lossy WebP's info: its format, its size, colour as 3 channels at 8 bits, no alpha, its colour unspecified",
            w: riff(chunks: lossy(width: 6, height: 4)),
            want: "WebP image/webp true 6x4 channels 3 bits 8 alpha false square true frames 1 unspecified true icc false");

@@ -2,14 +2,14 @@
 // format by its signature and gives one `ImageInfo`, built from that format's own header. PNG's facts are its
 // `PngHeader`'s, every fixture's agreeing with PNG's own header read; then each fact `ImageInfo` adds on a file built
 // here, its channels and bits for every colour type; then what it refuses before any format's reader is reached, and
-// that a format's refusal is that reader's, byte for byte.
+// that a format's refusal is that reader's, byte for byte; then `formatOf`, the format a whole signature names.
 
 import {
     std::fs::readFile, std::io::IoError,
     std::collections::DynamicArray,
     image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::ColorSpace, image::Primaries,
     image::Transfer, image::DecodeOptions,
-    image::header::readHeader,
+    image::header::readHeader, image::header::formatOf,
     image::png::readHeader as readPngHeader, image::png::PngHeader,
     Run, Table, fillExpected, chunk, signature, empty, built, one, phys, actl, plte, both, bytes2, expect, cutAt,
 };
@@ -232,8 +232,92 @@ fn void signatures(ref Run run) {
     }
 }
 
+// The bytes the hex digits `hex` spell, two a byte.
+fn DynamicArray<uint8> hexBytes(const ref string hex) {
+    DynamicArray<uint8> out = DynamicArray.empty();
+    for (isize i = 0; i + 1 < hex.length(); i = i + 2) { out.add(item: hexDigit(c: hex[i]) * 16 + hexDigit(c: hex[i + 1])); }
+    return out;
+}
+
+fn uint8 hexDigit(uint8 c) { return c <= 0x39 ? c - 0x30 : (c | 0x20) - 0x61 + 10; }
+
+// The format `formatOf` names `bytes`, as its name, or "none".
+fn string formatWords(const ref DynamicArray<uint8> bytes) {
+    Optional<ImageFormat> f = formatOf(bytes: bytes.view());
+    return match (f) { case Some(value: v): v.name(); case None: "none"; };
+}
+
+// `formatOf`: each format named by its whole signature and nothing past it, as WHATWG's MIME Sniffing matches an image
+// type (§ 6.1), a WebP's four bytes of size any value, and KTX2 by its identifier; none one byte short of one, or with
+// any one byte of one changed, a WebP's size aside; none for an empty file, a GIF or a KTX 1; and on every PNG fixture,
+// the format the header read reads, or none where it is refused at the signature.
+fn void formatOfCases(ref Run run) {
+    DynamicArray<string> hex = DynamicArray.empty();
+    hex.add(item: "89504E470D0A1A0A");
+    hex.add(item: "FFD8FF");
+    hex.add(item: "5249464612345678574542505650");
+    hex.add(item: "AB4B5458203230BB0D0A1A0A");
+    DynamicArray<string> names = DynamicArray.empty();
+    names.add(item: "PNG");
+    names.add(item: "JPEG");
+    names.add(item: "WebP");
+    names.add(item: "KTX2");
+    for (isize f = 0; f < 4; f = f + 1) {
+        DynamicArray<uint8> sig = hexBytes(hex: hex[f]);
+        string want = copy names[f];
+        string whole = formatWords(bytes: sig);
+        expect(run: ref run, name: "formatOf names ${want} by its whole signature", held: whole == want, why: whole);
+        DynamicArray<uint8> less = DynamicArray.empty();
+        for (isize i = 0; i + 1 < sig.length(); i = i + 1) { less.add(item: sig[i]); }
+        string cut = formatWords(bytes: less);
+        expect(run: ref run, name: "formatOf names none for ${want}'s signature one byte short", held: cut == "none", why: cut);
+        string wrong = "";
+        for (isize i = 0; i < sig.length(); i = i + 1) {
+            DynamicArray<uint8> bent = copy sig;
+            bent[i] = bent[i] ^ 0x01;
+            string got = formatWords(bytes: bent);
+            bool size = f == 2 && i >= 4 && i < 8;
+            string expected = size ? copy want : "none";
+            if (got != expected) { wrong = wrong + " byte ${i}: ${got};"; }
+        }
+        expect(run: ref run, name: "formatOf names none for ${want}'s signature with any one byte changed, a WebP's size aside",
+               held: wrong.isEmpty(), why: wrong);
+    }
+    DynamicArray<uint8> none = empty();
+    string e = formatWords(bytes: none);
+    expect(run: ref run, name: "formatOf names none for an empty file", held: e == "none", why: e);
+    DynamicArray<uint8> gif = hexBytes(hex: "4749463839610000000000000000000000");
+    string g = formatWords(bytes: gif);
+    expect(run: ref run, name: "formatOf names none for a GIF", held: g == "none", why: g);
+    DynamicArray<uint8> ktx1 = hexBytes(hex: "AB4B5458203131BB0D0A1A0A0000000000");
+    string k = formatWords(bytes: ktx1);
+    expect(run: ref run, name: "formatOf names none for a KTX 1", held: k == "none", why: k);
+
+    Table t = Table.make();
+    fillExpected(t: ref t);
+    DecodeOptions options = DecodeOptions.defaults();
+    string differ = "";
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        string dir = name.startsWith(prefix: "h") ? "crafted" : "pngsuite";
+        string path = "fixtures/${dir}/${name}";
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: _): DynamicArray.empty(); };
+        Result<ImageInfo, ImageError> r = readHeader(bytes: file.view(), options: options);
+        string want = match (r) {
+            case Ok(value: info): info.format().name();
+            case Err(error: x): x.kind() == ImageErrorKind::Signature ? "none" : "";
+        };
+        string got = formatWords(bytes: file);
+        if (file.length() == 0 || (!want.isEmpty() && got != want)) { differ = differ + " ${name}: ${got}, read as ${want};"; }
+    }
+    expect(run: ref run, name: "formatOf names the format the header read reads in every PNG fixture, and none where it is refused at the signature",
+           held: t.count() > 0 && differ.isEmpty(), why: differ);
+}
+
 fn void infoCases(ref Run run) {
     fixturesAgree(run: ref run);
     pngFacts(run: ref run);
     signatures(run: ref run);
+    formatOfCases(run: ref run);
 }
