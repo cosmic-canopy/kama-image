@@ -30,6 +30,8 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Needs kama 0.9.1111 or later, `"kama": ">=0.9.1111"`, where 0.1.0 needed 0.9.949: the minimum is raised to the
+  compiler this package's CI builds at each bump of it.
 - `ImageError.message()` prints a chunk type's digits and spaces, a WebP chunk's (`VP8X`, `VP8 `), where it printed `?`.
 - A palette image with no `PLTE` is refused at its first `IDAT`'s type, before that chunk's CRC or a cut inside it is
   read, as libpng's `png_read_info` refuses it: still `ChunkOrder`, now where the header read stops.

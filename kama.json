@@ -1,6 +1,6 @@
 {
   "name": "@kama/image",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "MIT OR Apache-2.0",
   "description": "Image codecs for every kama target: decoding and encoding PNG first, then the formats renderers and tools read",
   "repository": "https://github.com/cosmic-canopy/kama-image",

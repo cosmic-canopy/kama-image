@@ -9,7 +9,7 @@ pipeline and a renderer use it alike.
 kama pkg add kama.json @kama/image --version ^0.1.0     # from the official registry, registry.kama-lang.org
 ```
 
-Needs **kama ≥ 0.9.949**, declared as `"kama": ">=0.9.949"` in the manifest, so an older compiler is refused by name
+Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest, so an older compiler is refused by name
 rather than failing inside the source.
 
 ```kama
