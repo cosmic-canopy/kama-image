@@ -450,14 +450,15 @@ each other's:
   animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
   four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files
   read as any format, and every single-bit flip and every cut of three of them read or refused with no trap.
-- **KTX2's header read** (`tests/src/ktx2.kama`, on 32 files `ktx create` wrote and 138 crafted field by field,
+- **KTX2's header read** (`tests/src/ktx2.kama`, on 32 files `ktx create` wrote and 191 crafted field by field,
   `tools/reference/ktx2-real.sh` and `craft-ktx2.mjs`): each file's facts or its refusal's kind and byte; each held to
   libktx's answer, its facts or its refusal's kind (`tests/src/expected_ktx2.kama`, from `tools/reference/ktx2.sh`),
-  but the five stricter places, each listed with its reason and each required to differ; 306 `vkFormat`s, each
-  libktx's `vkformat_enum.h` names, each from 0 to 200 and ten others, on an sRGB file and a linear one, read where
-  libktx reads it and refused as libktx's error names where it refuses it, 612 in all; a width, height, depth or layer
-  count of 2³¹ read as libktx reads it where `isize` holds it, and refused as `Limit` at its field on wasm32; the same
-  files read as any format; and every single-bit flip and every cut of five of them read or refused with no trap.
+  but the five stricter places, each listed with its reason and each required to differ, and a file shorter than the
+  identifier that is not KTX2's, `Signature` where libktx finds it cut short; 306 `vkFormat`s, each libktx's
+  `vkformat_enum.h` names, each from 0 to 200 and ten others, on an sRGB file and a linear one, read where libktx
+  reads it and refused as libktx's error names where it refuses it, 612 in all; a width, height, depth or layer count
+  of 2³¹ read as libktx reads it where `isize` holds it, and refused as `Limit` at its field on wasm32; the same files
+  read as any format; and every single-bit flip and every cut of five of them read or refused with no trap.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out

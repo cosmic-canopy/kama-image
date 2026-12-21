@@ -296,7 +296,7 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
        - only `ImageInfo`'s facts until IMG-5, which would leave the loader's `KHR_texture_basisu` rules waiting.
      - **Settled while building it, under the owner's word above:**
        - **It is held to libktx itself:** `tools/reference/ktx2.sh` builds `expected-ktx2.c` on libktx and records its
-         answer for 32 files `ktx create` wrote (`ktx2-real.sh`) and 138 crafted field by field (`craft-ktx2.mjs`),
+         answer for 32 files `ktx create` wrote (`ktx2-real.sh`) and 191 crafted field by field (`craft-ktx2.mjs`),
          each keeping or breaking one of libktx's rules; the read must give libktx's facts or a refusal of the kind
          libktx's error names, but in the five places below. libktx's vkFormat lists are taken from its own compiled
          functions, and the read is held to libktx on 306 `vkFormat`s, each its `vkformat_enum.h` names, each from 0

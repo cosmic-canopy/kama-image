@@ -100,14 +100,29 @@ function ktx2(o = {}) {
     return o.post ? o.post(f) : f;
 }
 const base = ktx2();
+// A KTX 1 file, 4 by 4 GL_RGBA8, which libktx reads as one: its identifier, endianness, glType, glTypeSize, glFormat,
+// glInternalFormat, glBaseInternalFormat, size, array elements, faces, levels and key/value bytes, then its one image's
+// size and bytes.
+const ktx1 = Buffer.concat([Buffer.from([0xab, 0x4b, 0x54, 0x58, 0x20, 0x31, 0x31, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a]),
+    ...[0x04030201, 0x1401, 1, 0x1908, 0x8058, 0x1908, 4, 4, 0, 0, 1, 1, 0, 64].map(u32), Buffer.alloc(64, 0x5a)]);
+const changed = (b, at, v) => { const c = Buffer.from(b); c[at] = v; return c; };
+// BC7's DFD with bytesPlane0 and bytesPlane1 as given, and its samples.
+const bc7Dfd = (planes, samples) => dfd([block({ model: 134, transfer: 1, dims: [3, 3, 0, 0],
+    planes: [...planes, 0, 0, 0, 0, 0, 0], samples })]);
+// A block-compressed format's DFD: its model, its block's dimensions, bytesPlane0 and samples.
+const blockDfd = (model, dims, plane0, samples) => dfd([block({ model, transfer: 1, dims,
+    planes: [plane0, 0, 0, 0, 0, 0, 0, 0], samples })]);
 
 const cases = {
     // The identifier, and a file shorter than the header or its level index.
-    // A KTX 1 file, 4 by 4 GL_RGBA8, which libktx reads as one: its identifier, endianness, glType, glTypeSize,
-    // glFormat, glInternalFormat, glBaseInternalFormat, size, array elements, faces, levels and key/value bytes, then
-    // its one image's size and bytes.
-    'ktx1': Buffer.concat([Buffer.from([0xab, 0x4b, 0x54, 0x58, 0x20, 0x31, 0x31, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a]),
-        ...[0x04030201, 0x1401, 1, 0x1908, 0x8058, 0x1908, 4, 4, 0, 0, 1, 1, 0, 64].map(u32), Buffer.alloc(64, 0x5a)]),
+    'ktx1': ktx1,
+    // A KTX 1 identifier cut short, with its last byte wrong, and with its second byte wrong: none is a KTX 1 file.
+    'ktx1-cut': ktx1.subarray(0, 8),
+    'ktx1-last-byte': changed(ktx1, 11, 0x0b),
+    'ktx1-byte-1': changed(ktx1, 1, 0x4c),
+    // «KTX 10» and «KTX 21»: neither KTX 1's identifier nor KTX2's.
+    'identifier-ktx-10': changed(base, 5, 0x31),
+    'identifier-ktx-21': changed(base, 6, 0x31),
     'identifier-first-byte': ktx2({ post: (f) => { f[0] = 0xac; return f; } }),
     'identifier-last-byte': ktx2({ post: (f) => { f[11] = 0x0b; return f; } }),
     'cut-in-identifier': base.subarray(0, 7),
@@ -138,6 +153,10 @@ const cases = {
     'levels-past-the-chain': ktx2({ h: { levels: 4 } }),
     'levels-whole-chain': ktx2({ h: { levels: 3 } }),
     'levels-0': ktx2({ h: { levels: 0 } }),
+    'levels-64': ktx2({ h: { levels: 64 } }),
+    // A chain whose length only the height or the depth allows.
+    'levels-by-height': ktx2({ h: { height: 16, levels: 5 } }),
+    'levels-by-depth': ktx2({ h: { depth: 16, levels: 5 } }),
     'line': ktx2({ h: { height: 0 } }),
     'volume': ktx2({ h: { depth: 4 } }),
     'cube': ktx2({ h: { faces: 6 } }),
@@ -151,6 +170,9 @@ const cases = {
 
     // The regions the index points at, and the level index.
     'dfd-past-the-end': ktx2({ index: { dfdLen: 400 } }),
+    'dfd-a-byte-past-the-end': ktx2({ post: (f) => { f.writeUInt32LE(f.length - 104 + 1, 52); return f; } }),
+    // Level 0's offset with its high word set, 4 GiB past the file.
+    'level-offset-high-word': ktx2({ post: (f) => { f.writeUInt32LE(1, 84); return f; } }),
     'kvd-past-the-end': ktx2({ index: { kvdOff: 196, kvdLen: 100 } }),
     'sgd-offset-past-the-end': ktx2({ index: { sgdOff: 273, sgdLen: 0 } }),
     'sgd-past-the-end': ktx2({ index: { sgdOff: 200, sgdLen: 80 } }),
@@ -170,6 +192,8 @@ const cases = {
     // The DFD: where it is and its size, ktxFormatSize_initFromDfd's checks of its blocks, and the constructor's.
     'dfd-offset-0': ktx2({ index: { dfdOff: 0 } }),
     'dfd-length-12': ktx2({ index: { dfdLen: 12 } }),
+    'dfd-length-15': ktx2({ index: { dfdLen: 15 } }),
+    'dfd-offset-0-length-12': ktx2({ index: { dfdOff: 0, dfdLen: 12 } }),
     'dfd-offset-says-later': ktx2({ index: { dfdOff: 108 } }),
     'dfd-after-a-gap': ktx2({ dfdShift: 4 }),
     'dfd-total-not-its-length': ktx2({ dfd: dfd([block({ samples: rgba8() })], 96), index: { dfdLen: 92 } }),
@@ -192,7 +216,15 @@ const cases = {
         block({ vendor: 5, size: 16 }).subarray(0, 16)]) }),
     'dfd-block-28-compressed': ktx2({ dfd: dfd([block({ model: 128, size: 28, planes: [8, 0, 0, 0, 0, 0, 0, 0],
         tail: Buffer.alloc(4) }), block({ vendor: 5, size: 16 }).subarray(0, 16)]) }),
+    // A DFD of 40 bytes; a basic block of 36, which holds no whole sample; a compressed one of 48, a sample and 8 bytes.
+    'dfd-total-40': ktx2({ dfd: dfd([block({ size: 36, tail: Buffer.alloc(12) })]) }),
+    'dfd-block-36-uncompressed': ktx2({ dfd: dfd([block({ size: 36, tail: Buffer.alloc(12) }),
+        block({ vendor: 5, size: 12 }).subarray(0, 12)]) }),
+    'dfd-block-48-compressed': ktx2({ h: { vkFormat: 131 }, levelSizes: [8], dfd: dfd([block({ model: 128, transfer: 1,
+        dims: [3, 3, 0, 0], planes: [8, 0, 0, 0, 0, 0, 0, 0], samples: [{ bits: 64 }], tail: Buffer.alloc(8) })]) }),
     'dfd-planes-rebuilt': ktx2({ dfd: rgba8Dfd({ planes: [0, 0, 0, 0, 0, 0, 0, 0] }) }),
+    'dfd-planes-rebuilt-256': ktx2({ dfd: dfd([block({ planes: [0, 0, 0, 0, 0, 0, 0, 0],
+        samples: [{ offset: 2040, bits: 8, channel: 0 }] })]) }),
     'dfd-planes-rebuilt-past-255': ktx2({ dfd: dfd([block({ planes: [0, 0, 0, 0, 0, 0, 0, 0],
         samples: [{ offset: 2040, bits: 9, channel: 0 }] })]) }),
     'depth-three-samples': ktx2({ h: { vkFormat: 126 }, dfd: dfd([block({ primaries: 0, transfer: 1, samples: [
@@ -209,6 +241,17 @@ const cases = {
         { offset: 9, bits: 9, channel: 1, upper: 8448 }, { offset: 27, bits: 5, channel: 1, q: 0x20, lower: 15, upper: 31 },
         { offset: 18, bits: 9, channel: 2, upper: 8448 }, { offset: 27, bits: 5, channel: 2, q: 0x20, lower: 15, upper: 31 },
     ] })]) }),
+    'e5b9g9r9-last-upper-changed': ktx2({ h: { vkFormat: 123 }, dfd: dfd([block({ transfer: 1, samples: [
+        { bits: 9, channel: 0, upper: 8448 }, { offset: 27, bits: 5, channel: 0, q: 0x20, lower: 15, upper: 31 },
+        { offset: 9, bits: 9, channel: 1, upper: 8448 }, { offset: 27, bits: 5, channel: 1, q: 0x20, lower: 15, upper: 31 },
+        { offset: 18, bits: 9, channel: 2, upper: 8448 }, { offset: 27, bits: 5, channel: 2, q: 0x20, lower: 15, upper: 30 },
+    ] })]) }),
+    // Depth and stencil after another channel, each with a type the other lacks: depth with red's slot, stencil with
+    // green's, and no mixed-type refusal where either is there.
+    'depth-after-green': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ primaries: 0, transfer: 1,
+        planes: [5, 0, 0, 0, 0, 0, 0, 0], samples: [{ channel: 1 }, { offset: 8, bits: 32, channel: 14, q: 0x80 }] })]) }),
+    'stencil-after-float-red': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ primaries: 0, transfer: 1,
+        planes: [5, 0, 0, 0, 0, 0, 0, 0], samples: [{ bits: 32, channel: 0, q: 0x80 }, { offset: 32, channel: 13 }] })]) }),
     'planes-1-set': ktx2({ dfd: rgba8Dfd({ planes: [4, 1, 0, 0, 0, 0, 0, 0] }) }),
     'planes-4-set': ktx2({ dfd: rgba8Dfd({ planes: [4, 0, 0, 0, 1, 0, 0, 0] }) }),
     'sample-position-set': ktx2({ dfd: dfd([block({ samples: [{ channel: 0 }, { offset: 8, channel: 1, position: 1 },
@@ -220,6 +263,13 @@ const cases = {
     'float-blue-alone': ktx2({ dfd: dfd([block({ samples: [{ channel: 0 }, { offset: 8, channel: 1 },
         { offset: 16, channel: 2, q: 0x80 }, { offset: 24, channel: 15, q: 0x10 }] })]) }),
     'channel-7': ktx2({ dfd: dfd([block({ samples: [{ channel: 0 }, { offset: 8, channel: 7 }] })]) }),
+    'channel-7-without-red': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ transfer: 1, planes: [2, 0, 0, 0, 0, 0, 0, 0],
+        samples: [{ channel: 1 }, { offset: 8, channel: 7 }] })]) }),
+    'yuv-channel-3-after-float': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ model: 2, primaries: 0, transfer: 1,
+        planes: [3, 0, 0, 0, 0, 0, 0, 0], samples: [{ channel: 0 }, { offset: 8, channel: 1, q: 0x80 },
+            { offset: 16, channel: 3 }] })]) }),
+    'yuva': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ model: 2, primaries: 0, transfer: 1, samples: [{ channel: 0 },
+        { offset: 8, channel: 1 }, { offset: 16, channel: 2 }, { offset: 24, channel: 15 }] })]) }),
     'red-twice-apart': ktx2({ dfd: dfd([block({ samples: [{ channel: 0 }, { offset: 8, channel: 1 },
         { offset: 16, channel: 0 }, { offset: 24, channel: 15, q: 0x10 }] })]) }),
     'red-16-big-endian': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [2, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
@@ -229,6 +279,20 @@ const cases = {
     'endianness-mixed': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [4, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
         samples: [{ offset: 8, channel: 0 }, { offset: 0, channel: 0 }, { offset: 16, channel: 1 },
             { offset: 24, channel: 1 }] })]) }),
+    'endianness-mixed-little-first': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [4, 0, 0, 0, 0, 0, 0, 0],
+        transfer: 1, samples: [{ offset: 0, channel: 0 }, { offset: 8, channel: 0 }, { offset: 24, channel: 1 },
+            { offset: 16, channel: 1 }] })]) }),
+    'red-16-little-endian': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [2, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
+        samples: [{ offset: 0, channel: 0 }, { offset: 8, channel: 0 }] })]) }),
+    'red-32-uneven-samples': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [4, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
+        samples: [{ offset: 0, channel: 0 }, { offset: 8, bits: 16, channel: 0 }, { offset: 24, channel: 0 }] })]) }),
+    'packed-red-ends-mid-byte': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [2, 0, 0, 0, 0, 0, 0, 0],
+        transfer: 1, samples: [{ offset: 8, bits: 4, channel: 0 }, { offset: 0, channel: 0 }] })]) }),
+    'packed-red-starts-mid-byte': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [2, 0, 0, 0, 0, 0, 0, 0],
+        transfer: 1, samples: [{ offset: 8, channel: 0 }, { offset: 3, bits: 5, channel: 0 }] })]) }),
+    // Packed only by a sample's end, red met again after green.
+    'packed-red-again': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [3, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
+        samples: [{ offset: 0, bits: 4, channel: 0 }, { offset: 8, channel: 1 }, { offset: 16, bits: 4, channel: 0 }] })]) }),
     'packed-red-split': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ planes: [2, 0, 0, 0, 0, 0, 0, 0], transfer: 1,
         samples: [{ offset: 0, bits: 5, channel: 0 }, { offset: 5, bits: 3, channel: 0 }] })]) }),
     'yuv-third-y': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ model: 2, primaries: 0, transfer: 1, dims: [1, 0, 0, 0],
@@ -238,6 +302,9 @@ const cases = {
     'model-unspecified': ktx2({ h: { vkFormat: 0 }, dfd: dfd([block({ model: 0, transfer: 1, samples: rgba8(1) })]) }),
     'transfer-20': ktx2({ h: { vkFormat: 37 }, dfd: rgba8Dfd({ transfer: 20 }) }),
     'transfer-19': ktx2({ h: { vkFormat: 37 }, dfd: rgba8Dfd({ transfer: 19 }) }),
+    'transfer-8': ktx2({ h: { vkFormat: 37 }, dfd: rgba8Dfd({ transfer: 8 }) }),
+    'transfer-9': ktx2({ h: { vkFormat: 37 }, dfd: rgba8Dfd({ transfer: 9 }) }),
+    'transfer-11': ktx2({ h: { vkFormat: 37 }, dfd: rgba8Dfd({ transfer: 11 }) }),
     'srgb-format-linear': ktx2({ dfd: rgba8Dfd({ transfer: 1 }) }),
     'unorm-format-srgb': ktx2({ h: { vkFormat: 37 } }),
     'undefined-format-srgb': ktx2({ h: { vkFormat: 0 } }),
@@ -266,6 +333,40 @@ const cases = {
         planes: [8, 0, 0, 0, 0, 0, 0, 0], samples: [{ bits: 64 }] })]) }),
     'bc7-planes-rebuilt': ktx2({ h: { vkFormat: 145 }, levelSizes: [16], dfd: dfd([block({ model: 134, transfer: 1,
         dims: [3, 3, 0, 0], planes: [0, 0, 0, 0, 0, 0, 0, 0], samples: [{ bits: 128 }] })]) }),
+    // A 16-byte block's size from both planes, and bytesPlane0 rebuilt by each of dfdutils' rules, bytesPlane1 making
+    // up the 16 bytes.
+    'bc7-planes-8-and-8': ktx2({ h: { vkFormat: 145 }, levelSizes: [16], dfd: bc7Dfd([8, 8], [{ bits: 128 }]) }),
+    'bc7-rebuilt-depth-24': ktx2({ h: { vkFormat: 145 }, levelSizes: [16],
+        dfd: bc7Dfd([0, 12], [{ bits: 24, channel: 14 }]) }),
+    'bc7-rebuilt-depth-16-stencil': ktx2({ h: { vkFormat: 145 }, levelSizes: [16],
+        dfd: bc7Dfd([0, 12], [{ bits: 16, channel: 14 }, { offset: 16, channel: 13 }]) }),
+    'bc7-rebuilt-depth-32-stencil': ktx2({ h: { vkFormat: 145 }, levelSizes: [16],
+        dfd: bc7Dfd([0, 8], [{ bits: 32, channel: 14 }, { offset: 32, channel: 13 }]) }),
+    'bc7-rebuilt-largest-offset': ktx2({ h: { vkFormat: 145 }, levelSizes: [16],
+        dfd: bc7Dfd([0, 0], [{ bits: 8 }, { offset: 8, bits: 120 }]) }),
+    // Each block format's channels: BC2 and BC3, ETC1, PVRTC and PVRTC2, ASTC as RGB, ETC1S as RRR and GGG, and a
+    // model no rule names, with five channel ids.
+    'bc2': ktx2({ h: { vkFormat: 135 }, levelSizes: [16], dfd: blockDfd(129, [3, 3, 0, 0], 16,
+        [{ bits: 64, channel: 15 }, { offset: 64, bits: 64 }]) }),
+    'bc3': ktx2({ h: { vkFormat: 137 }, levelSizes: [16], dfd: blockDfd(130, [3, 3, 0, 0], 16,
+        [{ bits: 64, channel: 15 }, { offset: 64, bits: 64 }]) }),
+    'etc1': ktx2({ h: { vkFormat: 0 }, levelSizes: [8], dfd: blockDfd(160, [3, 3, 0, 0], 8, [{ bits: 64 }]) }),
+    'pvrtc1': ktx2({ h: { vkFormat: 1000054000 }, levelSizes: [8], dfd: blockDfd(164, [7, 3, 0, 0], 8, [{ bits: 64 }]) }),
+    'pvrtc2': ktx2({ h: { vkFormat: 1000054002 }, levelSizes: [8], dfd: blockDfd(165, [7, 3, 0, 0], 8, [{ bits: 64 }]) }),
+    'astc-rgb': ktx2({ h: { vkFormat: 157 }, levelSizes: [16], dfd: blockDfd(162, [3, 3, 0, 0], 16,
+        [{ bits: 128, channel: 3 }]) }),
+    'etc1s-rrr-ggg': ktx2({ h: { vkFormat: 0, ss: 1 }, sgd: Buffer.alloc(8, 1), levelSizes: [16], dfd: etc1sDfd({
+        samples: [{ bits: 64, channel: 3, upper: 0xffffffff }, { offset: 64, bits: 64, channel: 4, upper: 0xffffffff }] }) }),
+    'model-135-five-channels': ktx2({ h: { vkFormat: 0 }, levelSizes: [16], dfd: blockDfd(135, [3, 3, 0, 0], 16,
+        [0, 1, 2, 3, 4].map((c) => ({ offset: 8 * c, channel: c }))) }),
+    // UASTC's 16-byte block, and its 4x4 block in each dimension; the UASTC HDR 6x6 intermediate with its SGD and without.
+    'uastc-8-bytes': ktx2({ h: { vkFormat: 0 }, levelSizes: [16], dfd: uastcDfd({ planes: [8, 0, 0, 0, 0, 0, 0, 0] }) }),
+    'uastc-block-4x6': ktx2({ h: { vkFormat: 0 }, levelSizes: [16], dfd: uastcDfd({ dims: [3, 5, 0, 0] }) }),
+    'uastc-fourth-dimension': ktx2({ h: { vkFormat: 0 }, levelSizes: [16], dfd: uastcDfd({ dims: [3, 3, 0, 1] }) }),
+    'uastc-hdr-intermediate': ktx2({ h: { vkFormat: 0, ss: 4 }, sgd: Buffer.alloc(8, 1), levelSizes: [16],
+        dfd: blockDfd(168, [5, 5, 0, 0], 16, [{ bits: 128, upper: 0xffffffff }]) }),
+    'uastc-hdr-intermediate-without-sgd': ktx2({ h: { vkFormat: 0, ss: 4 }, levelSizes: [16],
+        dfd: blockDfd(168, [5, 5, 0, 0], 16, [{ bits: 128, upper: 0xffffffff }]) }),
 
     // Key/value data (ktxHashList_Deserialize, then KTXorientation and KTXanimData).
     'kvd-offset-wrong': ktx2({ kvd: kv([{ key: 'KTXwriter', value: Buffer.from('craft\0') }]), index: { kvdOff: 200 } }),
@@ -274,6 +375,9 @@ const cases = {
     'kvd-6-bytes-left': ktx2({ kvd: Buffer.concat([kv([{ key: 'KTXwriter', value: Buffer.from('ab\0') }]),
         u32(2), Buffer.from('a\0')]) }),
     'kvd-entry-past-the-data': ktx2({ kvd: kv([{ key: 'KTXwriter', value: Buffer.from('craft\0'), size: 40 }]) }),
+    'kvd-entry-a-byte-past-the-data': ktx2({ kvd: kv([{ key: 'KTXwriter', value: Buffer.from('craft\0'), size: 17 }]) }),
+    // A key KTXanimData's length that is not it: no animation.
+    'kvd-key-ktxanimdata-lowercase': ktx2({ kvd: kv([{ key: 'KTXanimdata', value: anim(1, 30, 2).subarray(0, 8) }]) }),
     'kvd-key-without-nul': ktx2({ kvd: kv([{ key: Buffer.from('KTXwriter'), value: Buffer.alloc(0) }]) }),
     'kvd-key-with-bom': ktx2({ kvd: kv([{ key: Buffer.from('\xef\xbb\xbfKTXwriter\0', 'latin1'), value: Buffer.from('a\0') }]) }),
     'kvd-key-empty': ktx2({ kvd: kv([{ key: '', value: Buffer.from('craft\0') }]) }),
@@ -282,6 +386,8 @@ const cases = {
         { key: 'a', value: Buffer.from('b'), padded: false }]) }),
     'orientation': ktx2({ kvd: kv([{ key: 'KTXorientation', value: Buffer.from('rd\0') }]) }),
     'orientation-short': ktx2({ kvd: kv([{ key: 'KTXorientation', value: Buffer.from('r\0') }]) }),
+    'orientation-twice': ktx2({ kvd: kv([{ key: 'KTXorientation', value: Buffer.from('rd\0') },
+        { key: 'KTXorientation', value: Buffer.from('rd\0') }]) }),
     'orientation-line': ktx2({ h: { height: 0 }, kvd: kv([{ key: 'KTXorientation', value: Buffer.from('r\0') }]) }),
     'animation': ktx2({ h: { layers: 3 }, kvd: kv([{ key: 'KTXanimData', value: anim(1, 30, 2) }]) }),
     'animation-not-an-array': ktx2({ kvd: kv([{ key: 'KTXanimData', value: anim(1, 30, 2) }]) }),
@@ -299,6 +405,7 @@ const cases = {
     // Supercompression global data.
     'sgd-without-supercompression': ktx2({ sgd: Buffer.alloc(8, 1) }),
     'sgd-with-zstd': ktx2({ h: { ss: 2 }, sgd: Buffer.alloc(8, 1) }),
+    'sgd-with-zlib': ktx2({ h: { ss: 3 }, sgd: Buffer.alloc(8, 1) }),
     'sgd-offset-without-length': ktx2({ index: { sgdOff: 200 } }),
     'basislz-without-sgd': ktx2({ h: { vkFormat: 0, ss: 1 }, dfd: etc1sDfd(), levelSizes: [16] }),
 };

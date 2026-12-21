@@ -505,10 +505,11 @@ fn Result<Ktx2Header, ImageError> readHeader(ConstView<uint8> bytes) {
     int64 transfer = cast<int64>(bytes[block + 10]);
     int64 plane0 = cast<int64>(bytes[block + 16]);
     int64 plane1 = cast<int64>(bytes[block + 17]);
+    // bytesPlane0 rebuilt where a supercompressed texture gives 0. libktx rebuilds ETC1S's bytesPlane1 too, which no
+    // check here reads: the 16-byte block's size below is never ETC1S's.
     if (plane0 == 0) {
         plane0 = rebuiltPlane0(b: bytes, block: block, count: samples, model: model);
         if (plane0 > 255) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 20)); }
-        if (model == 163 && samples == 2) { plane1 = 8; }
     }
     if (model < 128) {
         int64 ch0 = channel(b: bytes, block: block, i: 0);

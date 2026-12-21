@@ -43,6 +43,6 @@ version=$(git -C "$KTX_SOFTWARE" describe --tags --always 2>/dev/null || echo un
     out/reference/expected-ktx2 --formats tests/fixtures/ktx2/real/mips.ktx2 linear < out/reference/formats.txt
     echo "}"
 } | tr -d '\r' > tests/src/expected_ktx2.kama
-echo "wrote tests/src/expected_ktx2.kama: $(grep -c 't.read' tests/src/expected_ktx2.kama) read," \
-     "$(grep -c 't.refused' tests/src/expected_ktx2.kama) refused, $(grep -c 't.crashed' tests/src/expected_ktx2.kama) crashed," \
-     "$(grep -c 't.format' tests/src/expected_ktx2.kama) formats"
+echo "wrote tests/src/expected_ktx2.kama: $(grep -cF 't.read(' tests/src/expected_ktx2.kama) read," \
+     "$(grep -cF 't.refused(' tests/src/expected_ktx2.kama) refused, $(grep -cF 't.crashed(' tests/src/expected_ktx2.kama) crashed," \
+     "$(grep -cF 't.format(' tests/src/expected_ktx2.kama) formats"
