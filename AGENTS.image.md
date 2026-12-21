@@ -224,8 +224,9 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
      header cut short, broken or of a format it does not know is an `ImageError` naming the byte (decision 2).
    - **Each format's own header type beneath it:** a format module keeps its header as it reads it, and `ImageInfo` is
      built from that. PNG's is IHDR and the chunks before the first IDAT, `pHYs` and `acTL` among them, which the
-     decode does not read today. KTX2's own, `vkFormat`, its levels and its supercompression, comes with IMG-5. A
-     program that needs a format's own facts asks that format's module.
+     decode does not read today. KTX2's own, `vkFormat`, its levels and its supercompression, comes with IMG-5; the
+     owner moved it to KTX2's header read on 2026-12-21, below. A program that needs a format's own facts asks that
+     format's module.
    - **PNG's decode reads its header through the header read:** one parse to the first IDAT, and the decode goes on from
      where it stopped. The facts and the decoded image cannot disagree, and the header read is as strict as the decode
      by construction. The decode is held to its pixels through the change by its PngSuite cases against libpng's and
@@ -269,6 +270,30 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
      - **A WebP with no `ICCP` chunk has an unspecified colour space,** as this decision has every format's where the
        file says nothing. RFC 9649 § 2.7.1.4 says "If this chunk is not present, sRGB SHOULD be assumed", as
        glTF-Validator assumes it; a renderer that follows the RFC reads unspecified as sRGB itself.
+   - **Decided on 2026-12-21: KTX2's header read refuses what libktx refuses, and holds a KTX2's own facts now** (the
+     owner: "libktx's (Recommended)" and "Hold them now (Recommended)", asked with the readers read at source):
+     - **Its refusals are libktx's** before the pixels: `ktxCheckHeader2_` and
+       `ktxTexture2_constructFromStreamAndHeader` (KTX-Software `7078dfd`, `lib/src/checkheader.c` and
+       `lib/src/texture2.c`), Khronos' reference loader, which Godot 4 reads KTX through (`modules/ktx`, `1c20993`).
+       PNG's read follows libpng, JPEG's libjpeg-turbo and WebP's libwebp's demuxer in the same way.
+     - **`KTX2Header` holds what the read checks:**
+       - `vkFormat`;
+       - the size, with depth;
+       - layers, faces and levels;
+       - the supercompression scheme;
+       - the DFD's colour model;
+       - an animation's `KTXanimData`.
+
+       `@kama/graphics`' `KHR_texture_basisu` rules read these, as libktx's own glTF check
+       (`KTX_TEXTURE_CREATE_CHECK_GLTF_BASISU_BIT`) does. IMG-5 adds the level data and transcoding.
+     - **Rejected:**
+       - every rule the KTX 2.0 specification states, as `ktx validate` checks them: that refuses files every engine
+         loads, and it is a validator's work, closer to the loader's rules;
+       - bounds alone, as ktx-parse (three.js) and the `ktx2` crate (Bevy) check them: a broken header would be left
+         for the transcoder or the GPU to meet;
+       - Basis Universal's `ktx2_transcoder::init` (three.js' path for a Basis file), which refuses every format but
+         Basis and ASTC;
+       - only `ImageInfo`'s facts until IMG-5, which would leave the loader's `KHR_texture_basisu` rules waiting.
    - **Rejected:**
      - `ImageInfo` alone, which would grow every format's own facts as optional fields;
      - a header type for each format and no shared one, four types for a caller that wants a size;
