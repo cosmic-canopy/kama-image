@@ -20,17 +20,20 @@ than from header readers of its own or a whole decode at parse. The validator re
 (`lib/src/data_access/image_decoder.dart` at `40a561d`), as glTF-Transform's `ImageUtils` does. KTX2's header too, as
 the owner decided the same day that a KTX2 image is recognized where a glTF file lists `KHR_texture_basisu`.
 
-- **What it builds:**
-  - a format told by its signature, as the validator's `detectCodec` tells PNG, JPEG, WebP and KTX2;
-  - each format module's read of its header, never its pixels: PNG to its first IDAT (IHDR, tRNS, cHRM, sRGB, gAMA,
-    iCCP and pHYs), JPEG to its frame header (size, bits and channels), WebP its first chunk (VP8, VP8L or VP8X, with
-    its animation and ICC flags), and KTX2 its header (`pixelWidth`, `pixelHeight` and the rest);
+- **What it builds** (AGENTS.image.md § Decided, 6):
+  - `ImageInfo`, one value for every format, and `readHeader(bytes:)`, which tells the format by its signature, as the
+    validator's `detectCodec` tells PNG, JPEG, WebP and KTX2, in a module of its own;
+  - each format module's read of its own header, never its pixels, `ImageInfo` built from it: PNG to its first IDAT
+    (IHDR, tRNS, cICP, iCCP, sRGB, gAMA, cHRM, pHYs and acTL), JPEG to its frame header (size, bits and channels), WebP
+    its first chunk (VP8, VP8L or VP8X, with its animation and ICC flags), and KTX2 its header (`pixelWidth`,
+    `pixelHeight` and the rest);
+  - PNG's decode reading its header through PNG's header read, one parse to the first IDAT;
   - reading as strict as a decode, within limits, never ending the program (decision 2): a header cut short, broken or
     of a format it does not know is an `ImageError` naming the byte.
 - **On every leg in kama, the web included:** a header read decodes nothing, so decision 5's browser decoders do not
   reach it, and it costs a page only the modules it imports.
-- **Its questions:** the type the facts come in, beside `Image`'s `PixelFormat` and `ColorSpace` (decision 1), and
-  whether PNG's decode reads its header through it.
+- **Its questions,** the type the facts come in and whether PNG's decode reads its header through it: decided on
+  2026-12-20 (AGENTS.image.md § Decided, 6).
 - **Done:** each format's facts as the validator's `ImageInfo` gives them on its own cases, KTX2's as its specification
   and glTF-Transform's `KTX2ImageUtils.getSize` read them, each refusal named.
 

@@ -41,6 +41,9 @@ evidence is [RESEARCH.md](RESEARCH.md), its probes in `.scratch/img-probe-*/`. A
 4. **The formats and their order:** decided (§ Decided, 3).
 5. **Encoding:** decided (§ Decided, 4).
 
+IMG-14's two questions, the type a header read's facts come in and whether PNG's decode reads its header through it,
+were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are decided (§ Decided, 6).
+
 ## Decided
 
 1. **Decided on 2026-11-14: an `Image` is a pixel format the GPU uploads, a colour space and an alpha mode, at the
@@ -205,6 +208,38 @@ evidence is [RESEARCH.md](RESEARCH.md), its probes in `.scratch/img-probe-*/`. A
      to weigh at its GFX-2, since this package names no GPU.
    - **Why:** RESEARCH § 1. kama's PNG decode on the web is slower than the browser's: 295 ms at kama's `-Oz`, or 84 ms
      at `-O3`, against about 30 ms on a 2048² texture. Most of that gap is KIMG-1, kama's KR-332.
+6. **Decided on 2026-12-20: a header read gives one `ImageInfo` for every format, built from each format's own header,
+   and PNG's decode reads its header through it** (IMG-14's two questions). The owner: "ImageInfo over format headers
+   (Recommended)", after asking "is option 1 the production answer? what do peers do?", and "Yes, one parse
+   (Recommended)".
+   - **`ImageInfo`, one value for every format:**
+     - its format, an `ImageFormat`, `@nonExhaustive`: PNG, JPEG, WebP and KTX2 now;
+     - its width and height;
+     - the channels and the bits a channel the file stores, and whether it has alpha;
+     - its `ColorSpace` (decision 1's), unspecified where the file says nothing, never assumed sRGB as glTF-Validator
+       assumes it;
+     - whether its pixels are square, and how many frames it has.
+   - **One read for any format:** `readHeader(bytes:)` tells the format by its signature and reads that format's
+     header, no pixels decoded. It is in a module of its own, so a program that reads headers imports no decoder. A
+     header cut short, broken or of a format it does not know is an `ImageError` naming the byte (decision 2).
+   - **Each format's own header type beneath it:** a format module keeps its header as it reads it, and `ImageInfo` is
+     built from that. PNG's is IHDR and the chunks before the first IDAT, `pHYs` and `acTL` among them, which the
+     decode does not read today. KTX2's own, `vkFormat`, its levels and its supercompression, comes with IMG-5. A
+     program that needs a format's own facts asks that format's module.
+   - **PNG's decode reads its header through the header read:** one parse to the first IDAT, and the decode goes on from
+     where it stopped. The facts and the decoded image cannot disagree, and the header read is as strict as the decode
+     by construction. The decode is held to its pixels through the change by its PngSuite cases against libpng's and
+     the flip-and-cut sweep.
+   - **Why:** every library that reads several formats gives one shared facts type and keeps a format's own facts on
+     that format's type, which its decode reads through: Skia's `SkCodec` and `SkEncodedInfo`, image-rs' `ImageDecoder`
+     over the `png` crate's `Info`, Wuffs' `image_config`, stb_image's `stbi_info`, and libpng's `png_read_info` before
+     every decode (RESEARCH § 6).
+   - **Rejected:**
+     - `ImageInfo` alone, which would grow every format's own facts as optional fields;
+     - a header type for each format and no shared one, four types for a caller that wants a size;
+     - the facts as a decoded image's `PixelFormat`, which a JPEG's or a KTX2's header cannot say;
+     - a header reader beside PNG's decode, sharing its colour code or not: two parsers of the same chunks, whose
+       refusals could drift apart.
 
 ## Where the truth is
 

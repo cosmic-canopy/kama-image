@@ -279,6 +279,46 @@ own filter heuristic, `ref/encode.c`):
   milliseconds natively.
 - A browser's encoder gives neither promise (§ 1.5).
 
+## 6. The header read (IMG-14)
+
+Gathered on 2026-12-20 on the Linux box for IMG-14's two questions (AGENTS.image.md § Decided, 6), each source read at
+the commit named, fetched that day. A header read gives a file's facts without decoding its pixels. Its first user is
+`@kama/graphics`' glTF loader: glTF-Validator's image rules read an image's format, size, colour, pixel shape and
+animation, and refuse one whose header is cut short or broken.
+
+**What glTF-Validator reads** (`lib/src/data_access/image_decoder.dart` at `40a561d`): one `ImageInfo` for every
+format: `mimeType`, `bits`, a `Format` (RGB, RGBA, luminance, luminance with alpha), `width`, `height`, primaries and
+transfer (unknown, sRGB, linear or custom), `hasNonSquarePixels` and `hasAnimation` (`:36-55`).
+- `detectCodec` tells JPEG, PNG, WebP and KTX2 apart by their first 14 bytes (`:121-157`). It has no reader for KTX2, so
+  a KTX2 image is unrecognized (`:103-106`).
+- **JPEG** is read to its first start-of-frame marker: bits, height, width, and 1 or 3 channels, any other count invalid
+  (`:311-329`).
+- **PNG** is read to its first IDAT: IHDR, `tRNS`, `cHRM`, `sRGB`, `gAMA`, `iCCP` and `pHYs` (`:386-571`). Where the file
+  says nothing, it assumes sRGB (`:557-565`). It reads no `acTL`, so an APNG is not animated to it.
+- **WebP** is read from its first 30 bytes: VP8, VP8L or VP8X, and VP8X's animation and ICC flags (`:656-743`).
+
+**How the decoders that read several formats shape it:** one shared facts type for any image. The facts that belong to
+one format stay on that format's own type, which its decode reads through.
+
+| source | the shared facts | a format's own facts | a header read and a decode |
+|---|---|---|---|
+| Skia, `include/codec/SkCodec.h` and `include/private/SkEncodedInfo.h` (`6b67e1ef21`) | one `SkCodec` for any format: `dimensions()` (:235), `getEncodedInfo()` (:844), an `SkEncodedInfo` of width, height, the file's own `Color` (`kPalette`, `kYUV`, `kInvertedCMYK`…), `Alpha` and bits per component, with its ICC profile; `getEncodedFormat()` (:313), `getOrigin()` (:267), `getFrameCount()` (:676) | inside each codec | `MakeFromStream` (:190) reads the header, then `getPixels` (:434) decodes |
+| image-rs `image`, `src/io/decoder.rs` (`e70e9fe507`) | the `ImageDecoder` trait: `prepare_image()` (:87, size and layout), `animation_attributes()` (:70), `icc_profile()` (:125), `exif_metadata()` (:137) | on the format's decoder: `PngDecoder::gamma_value()` and `is_apng()` (`src/codecs/png.rs:156`, `:184`) | the same decoder: `prepare_image`, then `read_image` (:114) |
+| the `png` crate, `src/common.rs` and `src/decoder/mod.rs` (`6f79aaacd1`) | — | PNG's `Info` (`common.rs:688-744`): every IHDR field and `trns`, `pixel_dims` (pHYs), `gama_chunk`, `chrm_chunk`, `animation_control` (acTL), `icc_profile`, `srgb`, `coding_independent_code_points`… | `read_info` calls `read_header_info` first, "all meta data until the first IDAT chunk" (`decoder/mod.rs:180-193`) |
+| libpng, `pngread.c` (`ee7100989a`) | — | PNG's `png_info` | `png_read_png` and the simplified API each begin with `png_read_info`, which "gives us all of the information from the PNG file before the first IDAT" (`:878-881`, `:1287`) |
+| Wuffs, `doc/std/image-decoders.md` (`38daabfd04`) | "one `wuffs_base__image_config` and then N pairs of (`wuffs_base__frame_config`, frame payload)" (:19), for every format | through the decoder | `decode_image_config`, then each frame, on one decoder |
+| stb_image, `stb_image.h` (`21866938dc`) | `stbi_info_from_memory(…, &x, &y, &comp)` (:558) for every format | — | PNG's info and its load run one parser, `stbi__parse_png_file`; in `STBI__SCAN_header` it stops at the first IDAT, "header scan definitely stops at first IDAT" (:5388-5400, :5258-5264) |
+| glTF-Transform, `packages/core/src/utils/image-utils.ts` (4.5.1) | `ImageUtilsFormat`, one implementation a format, one fact a call: `match`, `getSize`, `getChannels` (:5-10) | KTX2's through ktx-parse (`packages/extensions/src/khr-texture-basisu/texture-basisu.ts:43-63`) | no decode |
+
+**KTX2's header** (ktx-parse `src/read.ts` at `d54092f91c`, `:27-69`): the 12-byte identifier, then 17 32-bit
+little-endian words, the last two pairs 64-bit: `vkFormat`, `typeSize`, `pixelWidth`, `pixelHeight`, `pixelDepth`,
+`layerCount`, `faceCount`, `levelCount`, `supercompressionScheme`, then the byte offsets and lengths of the data format
+descriptor, the key/value data and the supercompression global data. Its level index follows.
+
+**kama-image's PNG decode today** (`src/png/decode.kama`): one loop over every chunk, with no header step of its own. It
+reads neither `pHYs` nor `acTL`. `png::detail` already holds `Chunks` and `spaceOf`, which the decoder and the encoder
+share, so the colour chunks give one `ColorSpace` everywhere.
+
 ## The probes
 
 | probe | what it measures | run |
