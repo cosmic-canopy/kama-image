@@ -1,0 +1,205 @@
+// image::jpeg's header read (IMG-14; AGENTS.image.md § Decided, 6): a JPEG's facts, read to its frame header (SOF)
+// with no pixel decoded.
+//
+//   Result<JpegHeader, ImageError> r = readHeader(bytes: file.view());
+//
+// It refuses what libjpeg-turbo's marker reader refuses up to the frame header and what its initial_setup refuses of the
+// frame header (src/jdmarker.c and src/jdinput.c at a09e1684e4): no SOI first, a second SOI, a scan or EOI before the
+// frame header, a frame header of a process libjpeg-turbo does not read (differential or hierarchical), a reserved
+// marker, an empty or oversized image, a precision or sampling factor out of range, a restart interval segment that is
+// not 4 bytes. It is stricter in two places, where libjpeg-turbo warns and reads on and glTF-Validator refuses: a byte
+// before a marker that is no marker's (junk, or 0xFF 0x00), and a segment shorter than its length's own two bytes. And a
+// frame header of 2 or 5 to 10 components, which libjpeg-turbo reads with no colour model, is unsupported, as stb_image
+// refuses it. Tables before the frame header are passed over by their length, never read: they are a decode's.
+//
+// Its facts: the frame header's size, precision, components and process; a JFIF APP0's density (examine_app0); and
+// whether an ICC profile is embedded, its APP2s numbered as jpeg_read_icc_profile assembles them (src/jdicc.c).
+
+import {
+    std::collections::ConstView, std::collections::FixedArray,
+    image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
+    image::ImageFormat, image::ImageInfo,
+};
+
+export { JpegHeader, readHeader };
+
+// A JPEG's facts, as its header gives them.
+type value JpegHeader {
+    isize w = 0;
+    isize h = 0;
+    isize bits = 0;
+    isize count = 0;
+    bool prog = false;
+    bool whole = false;
+    bool arith = false;
+    bool sawJfif = false;
+    isize unit = 0;
+    isize dx = 0;
+    isize dy = 0;
+    bool embedded = false;
+    int64 frameAt = 0;
+
+    ctor of(isize width, isize height, isize precision, isize components, uint8 sof, bool jfif, isize unit, isize x, isize y,
+            bool icc, int64 frame) {
+        this.w = width;
+        this.h = height;
+        this.bits = precision;
+        this.count = components;
+        this.prog = sof == 0xC2 || sof == 0xCA;
+        this.whole = sof == 0xC3 || sof == 0xCB;
+        this.arith = sof >= 0xC9;
+        this.sawJfif = jfif;
+        this.unit = unit;
+        this.dx = x;
+        this.dy = y;
+        this.embedded = icc;
+        this.frameAt = frame;
+    }
+    friend readHeader[of];
+
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // The frame header's precision: 8 or 12 bits a sample, or 2 to 16 lossless.
+    public const fn isize bitDepth() { return this.bits; }
+    // 1 grey, 3 colour, or 4, CMYK or YCCK.
+    public const fn isize components() { return this.count; }
+    public const fn bool progressive() { return this.prog; }
+    public const fn bool lossless() { return this.whole; }
+    // Arithmetic-coded, not Huffman.
+    public const fn bool arithmetic() { return this.arith; }
+    // A JFIF APP0, and its density: its unit (0 an aspect ratio alone, 1 dots an inch, 2 dots a centimetre) and its
+    // dots across and down.
+    public const fn bool hasJfif() { return this.sawJfif; }
+    public const fn isize densityUnit() { return this.unit; }
+    public const fn isize densityX() { return this.dx; }
+    public const fn isize densityY() { return this.dy; }
+    // Square where a JFIF's density says nothing else: no JFIF, a density of 0, or the same across and down.
+    public const fn bool squarePixels() { return !this.sawJfif || this.dx == 0 || this.dy == 0 || this.dx == this.dy; }
+    // An ICC profile embedded whole: ICC_PROFILE APP2s of one count, each numbered 1 to it once, holding some profile.
+    public const fn bool hasIccProfile() { return this.embedded; }
+    // The profile's, where one is embedded, and otherwise unspecified, never assumed (§ Decided, 1).
+    public const fn ColorSpace colorSpace() {
+        return this.embedded ? ColorSpace.make(primaries: Primaries::IccProfile, transfer: Transfer::IccProfile) : ColorSpace.unspecified();
+    }
+    // The frame header's marker's byte, where the header ends.
+    public const fn int64 frameOffset() { return this.frameAt; }
+
+    // Its facts as every format gives them: no alpha, one frame, and its colour as 3 channels for 3 or 4 components,
+    // as stb_image's stbi_info counts them, and 1 for grey.
+    public const fn ImageInfo info() {
+        return ImageInfo.make(format: ImageFormat::Jpeg, width: this.w, height: this.h, channels: this.count == 1 ? 1 : 3,
+                              bitDepth: this.bits, hasAlpha: false, colorSpace: this.colorSpace(),
+                              squarePixels: this.squarePixels(), frames: 1);
+    }
+}
+
+fn Result<JpegHeader, ImageError> refused(ImageErrorKind kind, isize at) {
+    return Result::Err(error: ImageError.make(kind: kind, at: cast<int64>(at), chunk: 0));
+}
+
+fn isize be16(ConstView<uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
+
+// Whether `b` holds `text` and a 0 byte at `at`.
+fn bool named(ConstView<uint8> b, isize at, const ref string text) {
+    isize i = 0;
+    bool same = true;
+    borrow text.bytes() as t {
+        foreach (uint8 c in t) {
+            if (b[at + i] != c) { same = false; }
+            i = i + 1;
+        }
+    }
+    return same && b[at + i] == 0;
+}
+
+// The header of the JPEG in `bytes`, to its frame header.
+fn Result<JpegHeader, ImageError> readHeader(ConstView<uint8> bytes) {
+    isize n = bytes.length();
+    if (n < 1) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+    if (bytes[0] != 0xFF) { return refused(kind: ImageErrorKind::Signature, at: 0); }
+    if (n < 2) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+    if (bytes[1] != 0xD8) { return refused(kind: ImageErrorKind::Signature, at: 1); }
+    bool jfif = false;
+    isize unit = 0;
+    isize dx = 0;
+    isize dy = 0;
+    // jpeg_read_icc_profile's first pass: the count the first ICC APP2 gives, each number seen, the profile's bytes, and
+    // whether the numbering has gone wrong, after which no APP2 can make a profile
+    isize iccCount = 0;
+    FixedArray<bool> iccSeen = FixedArray.make(size: 256);
+    isize iccBytes = 0;
+    bool iccBogus = false;
+    isize at = 2;
+    while (true) {
+        if (at >= n) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+        if (bytes[at] != 0xFF) { return refused(kind: ImageErrorKind::ChunkType, at: at); }
+        while (at < n && bytes[at] == 0xFF) { at = at + 1; }
+        if (at >= n) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+        uint8 code = bytes[at];
+        isize marker = at - 1;
+        at = at + 1;
+        if (code == 0x00) { return refused(kind: ImageErrorKind::ChunkType, at: at - 1); }
+        if (code == 0xD8 || code == 0xD9 || code == 0xDA) { return refused(kind: ImageErrorKind::ChunkOrder, at: marker); }
+        if (code == 0x01 || (code >= 0xD0 && code <= 0xD7)) { continue; }
+        bool sof = code == 0xC0 || code == 0xC1 || code == 0xC2 || code == 0xC3 || code == 0xC9 || code == 0xCA || code == 0xCB;
+        bool segment = code == 0xC4 || code == 0xCC || code == 0xDB || code == 0xDC || code == 0xDD || code == 0xFE
+                       || (code >= 0xE0 && code <= 0xEF);
+        if (!sof && !segment) { return refused(kind: ImageErrorKind::Unsupported, at: marker); }
+        if (sof) {
+            // get_sof's fields, then its checks and initial_setup's, in their order
+            if (n - at < 8) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+            isize length = be16(b: bytes, at: at);
+            isize precision = cast<isize>(bytes[at + 2]);
+            isize height = be16(b: bytes, at: at + 3);
+            isize width = be16(b: bytes, at: at + 5);
+            isize components = cast<isize>(bytes[at + 7]);
+            if (height == 0) { return refused(kind: ImageErrorKind::Unsupported, at: at + 3); }
+            if (width == 0) { return refused(kind: ImageErrorKind::Header, at: at + 5); }
+            if (components == 0) { return refused(kind: ImageErrorKind::Header, at: at + 7); }
+            if (length != 8 + 3 * components) { return refused(kind: ImageErrorKind::Header, at: at); }
+            if (n - at < length) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+            if (height > 65500) { return refused(kind: ImageErrorKind::Unsupported, at: at + 3); }
+            if (width > 65500) { return refused(kind: ImageErrorKind::Unsupported, at: at + 5); }
+            bool lossless = code == 0xC3 || code == 0xCB;
+            bool fits = lossless ? precision >= 2 && precision <= 16 : precision == 8 || precision == 12;
+            if (!fits) { return refused(kind: ImageErrorKind::Header, at: at + 2); }
+            if (components != 1 && components != 3 && components != 4) { return refused(kind: ImageErrorKind::Unsupported, at: at + 7); }
+            for (isize i = 0; i < components; i = i + 1) {
+                isize factors = at + 9 + 3 * i;
+                uint8 hv = bytes[factors];
+                uint8 across = hv >> 4;
+                uint8 down = hv & 15;
+                if (across == 0 || across > 4 || down == 0 || down > 4) { return refused(kind: ImageErrorKind::Header, at: factors); }
+            }
+            bool icc = !iccBogus && iccCount > 0 && iccBytes > 0;
+            for (isize s = 1; s <= iccCount; s = s + 1) { if (!iccSeen[s]) { icc = false; } }
+            return Result::Ok(value: JpegHeader.of(width: width, height: height, precision: precision, components: components,
+                                                   sof: code, jfif: jfif, unit: unit, x: dx, y: dy, icc: icc,
+                                                   frame: cast<int64>(marker)));
+        }
+        if (n - at < 2) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+        isize length = be16(b: bytes, at: at);
+        if (length < 2) { return refused(kind: ImageErrorKind::Header, at: at); }
+        if (n - at < length) { return refused(kind: ImageErrorKind::Truncated, at: n); }
+        if (code == 0xDD && length != 4) { return refused(kind: ImageErrorKind::Header, at: at); }
+        isize data = at + 2;
+        isize size = length - 2;
+        if (code == 0xE0 && size >= 14 && named(b: bytes, at: data, text: "JFIF")) {
+            jfif = true;
+            unit = cast<isize>(bytes[data + 7]);
+            dx = be16(b: bytes, at: data + 8);
+            dy = be16(b: bytes, at: data + 10);
+        }
+        if (code == 0xE2 && size >= 14 && named(b: bytes, at: data, text: "ICC_PROFILE") && !iccBogus) {
+            isize seq = cast<isize>(bytes[data + 12]);
+            isize total = cast<isize>(bytes[data + 13]);
+            if (iccCount == 0) { iccCount = total; } else if (iccCount != total) { iccBogus = true; }
+            if (!iccBogus && (seq == 0 || seq > iccCount || iccSeen[seq])) { iccBogus = true; }
+            if (!iccBogus) {
+                iccSeen[seq] = true;
+                iccBytes = iccBytes + size - 14;
+            }
+        }
+        at = at + length;
+    }
+}

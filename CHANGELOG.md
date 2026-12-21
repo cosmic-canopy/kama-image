@@ -13,6 +13,9 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `image::header::readHeader`, `ImageInfo` and `ImageFormat`: a file's facts whatever its format, told by its
   signature: its format, size, channels, bits, alpha, colour space, pixel shape and frames, built from the format's own
   header (`PngHeader.info()`), in a module that imports no decoder.
+- `image::jpeg::readHeader` and `JpegHeader`: a JPEG's facts to its frame header, its size, precision, components and
+  process, its JFIF density and whether an ICC profile is embedded, refused as libjpeg-turbo refuses it there and
+  stricter in two places glTF-Validator refuses; `ImageFormat::Jpeg`.
 
 ### Changed
 

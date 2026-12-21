@@ -16,7 +16,7 @@ import {
     image::DecodeOptions,
     image::png::decode,
     Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, encodeCases, encodeColourCases, promiseCases,
-    writeEncoded, pngHeaderCases, infoCases,
+    writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -269,6 +269,7 @@ fn uint8 main() {
     promiseCases(run: ref run);
     pngHeaderCases(run: ref run);
     infoCases(run: ref run);
+    jpegHeaderCases(run: ref run);
     int32 n = run.count();
     int32 f = run.failures();
     println(s: "image tests: ${n} cases, ${f} failed");

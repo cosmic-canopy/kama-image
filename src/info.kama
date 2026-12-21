@@ -10,11 +10,13 @@ export { ImageFormat, ImageInfo };
 // on one needs `case _:`.
 @nonExhaustive
 type enum ImageFormat {
-    Png;
+    Png,
+    Jpeg;
 
     public const fn string name() {
         return match (this) {
             case Png: "PNG";
+            case Jpeg: "JPEG";
         };
     }
 
@@ -22,6 +24,7 @@ type enum ImageFormat {
     public const fn string mimeType() {
         return match (this) {
             case Png: "image/png";
+            case Jpeg: "image/jpeg";
         };
     }
 }

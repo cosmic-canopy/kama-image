@@ -24,7 +24,7 @@ image format). Its first users:
 
 **Seeded on 2026-11-14 with `kama seed` on kama 0.9.947+gf919c10e; built on 0.9.949, kyoten's pin.** IMG-1, PNG
 decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-14, a header read, is under way in
-this package (PNG's is built, `image::png::readHeader`), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
+this package (PNG's and JPEG's are built, with `image::header::readHeader`), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06).
@@ -234,6 +234,23 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
      that format's type, which its decode reads through: Skia's `SkCodec` and `SkEncodedInfo`, image-rs' `ImageDecoder`
      over the `png` crate's `Info`, Wuffs' `image_config`, stb_image's `stbi_info`, and libpng's `png_read_info` before
      every decode (RESEARCH § 6).
+   - **Settled while building it, under the owner's word above:**
+     - **PNG's header read holds libpng's chunk rules** for the two chunks it adds: `pHYs` 9 bytes and `acTL` 8, each
+       before the first IDAT and once (pngrutil.c's chunk table, `CDpHYs` and `CDacTL`), and `acTL` with at least one
+       frame. A palette image with no PLTE is refused at its first IDAT's type, before that chunk's CRC, as
+       `png_read_info` refuses it.
+     - **`ImageInfo` counts channels as glTF-Validator's ImageInfo does:** a `tRNS`'s alpha is a channel, a palette's
+       entries are colour, and a palette's bits are its index's, IHDR's depth.
+     - **JPEG's header read follows libjpeg-turbo as PNG's follows libpng** (`a09e1684e4`): it reads to the frame
+       header (SOF), refuses what `read_markers`, `get_sof` and `initial_setup` refuse up to there, passes over tables by
+       their length, and takes a JFIF's density and an ICC profile's presence as `examine_app0` and
+       `jpeg_read_icc_profile` do. Stricter in three places, each with a reason: a byte that is no marker's before a
+       marker and a segment's length below 2, which libjpeg-turbo warns of and reads past and glTF-Validator refuses
+       (its own `invalid_image_data.jpg` is the first); and 2 or 5 to 10 components, which libjpeg-turbo reads with
+       no colour model and stb_image refuses. A JPEG of four components, CMYK or YCCK, is 3 channels of colour, as
+       stb_image's `stbi_info` counts it, and `JpegHeader.components()` says 4; glTF-Validator refuses it as invalid
+       data, which `@kama/graphics` follows from that fact. A JFIF density whose two values differ makes the pixels not
+       square, which glTF-Validator does not read.
    - **Rejected:**
      - `ImageInfo` alone, which would grow every format's own facts as optional fields;
      - a header type for each format and no shared one, four types for a caller that wants a size;

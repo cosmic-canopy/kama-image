@@ -12,7 +12,8 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
   chunks written back, the same bytes on every target;
 - **its header** (IMG-14's first part, 2026-12-20, kama 0.9.1165): read to its first `IDAT` with no pixel decoded,
   through the parse the decode reads its header by, and given as the `ImageInfo` that `image::header::readHeader`
-  gives for any format.
+  gives for any format;
+- **JPEG's header** (IMG-14's second part): read to its frame header, as libjpeg-turbo refuses it there.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -128,11 +129,14 @@ height maps and masks; any other image decodes as without it. A caller raises or
 first byte and reads that format's header with no pixel decoded, held to `options`' limits as a decode is. It is a
 module of its own, so a program that reads headers imports no decoder.
 
-- **`ImageFormat`** (`@nonExhaustive`): `Png`, with `name()` (`"PNG"`) and `mimeType()` (`"image/png"`).
-- **`ImageInfo`**, a value, built with `ImageInfo.make(…)` from a format's own header (PNG's `PngHeader.info()`):
+- **`ImageFormat`** (`@nonExhaustive`): `Png` and `Jpeg`, with `name()` (`"PNG"`, `"JPEG"`) and `mimeType()`
+  (`"image/png"`, `"image/jpeg"`). A first byte of 137 is read as a PNG, and of `0xFF` as a JPEG.
+- **`ImageInfo`**, a value, built with `ImageInfo.make(…)` from a format's own header (`PngHeader.info()`,
+  `JpegHeader.info()`):
   - `format()`, `width()` and `height()`;
   - `channels()`, 1 to 4 with the alpha counted: grey 1, grey with alpha 2, colour 3, colour with alpha 4, whether the
-    alpha is stored or a key's (a PNG's `tRNS`), a palette's entries counting as colour;
+    alpha is stored or a key's (a PNG's `tRNS`), a palette's entries counting as colour, and a JPEG's four components
+    (CMYK or YCCK) as colour, as stb_image's `stbi_info` counts them;
   - `bitDepth()`, the bits the file stores a sample at, a palette image's index's;
   - `hasAlpha()` and `colorSpace()`, unspecified where the file says nothing;
   - `squarePixels()`, true where the file says nothing, and `frames()`, 1 for a still image.
@@ -219,6 +223,40 @@ image data.
   image with no `PLTE` (`ChunkOrder` at the `IDAT`'s byte). Nothing past that `IDAT`'s length and type is read, so a cut
   or a broken CRC after it is the decode's to refuse.
 
+## JPEG's header
+
+`image::jpeg::readHeader(bytes:) -> Result<JpegHeader, ImageError>` reads a JPEG to its frame header (SOF) and decodes
+no pixel. Nothing it reads allocates with the file, so it takes no options.
+
+- **`JpegHeader`**, a value:
+  - from the frame header: `width()` and `height()`, `bitDepth()` (8 or 12, or 2 to 16 lossless), `components()` (1, 3
+    or 4), `progressive()`, `lossless()` and `arithmetic()`;
+  - from a JFIF APP0 (14 bytes or more, as libjpeg-turbo's `examine_app0` reads it): `hasJfif()`, `densityUnit()` (0 an
+    aspect ratio alone, 1 dots an inch, 2 a centimetre), `densityX()` and `densityY()`, and `squarePixels()`, false only
+    where both densities are given and differ;
+  - `hasIccProfile()`: ICC_PROFILE APP2s of one count, each numbered from 1 to it once, holding some profile, as
+    libjpeg-turbo's `jpeg_read_icc_profile` assembles them, and `colorSpace()`, then `IccProfile` for both, else
+    unspecified;
+  - `frameOffset()`, the frame header's marker's byte;
+  - `info()`, its facts as an `ImageInfo`: no alpha, one frame.
+- **Passed over:** `0xFF` fill bytes before a marker, RST and TEM markers, and every table, comment, restart interval,
+  DNL and APPn segment, by its length; tables are a decode's, never read here.
+- **Refused,** as libjpeg-turbo refuses a file up to its frame header (`src/jdmarker.c` and `src/jdinput.c` at
+  `a09e1684e4`), every error naming no chunk:
+
+  | kind | when |
+  |---|---|
+  | `Signature` | the first two bytes are not SOI's `FF D8` |
+  | `Truncated` | the file ends before its frame header is whole |
+  | `ChunkType` | a byte that is no marker's where a marker starts: one that is not `0xFF`, or a marker code of 0 |
+  | `ChunkOrder` | a second SOI, or a scan or EOI before the frame header, at its marker |
+  | `Header` | a segment's length below 2, a restart interval segment that is not 4 bytes, a width or no components, a frame header's length that is not its components', a lossy precision other than 8 or 12 or a lossless one outside 2 to 16, a sampling factor outside 1 to 4 |
+  | `Unsupported` | a differential or reserved frame header (SOF5 to SOF8, SOF13 to SOF15), DHP, EXP, a JPGn or reserved marker, a height of 0 (one a DNL gives later), a width or height past libjpeg-turbo's 65,500, 2 or 5 or more components |
+
+  It is stricter than libjpeg-turbo, which warns and reads on, in two places: a byte that is no marker's before a
+  marker, and a segment's length below 2. glTF-Validator refuses both. And 2 or 5 to 10 components, which
+  libjpeg-turbo reads with no colour model, are refused as stb_image refuses them.
+
 ## PNG encoding
 
 `image::png::encode(image:, options:) -> Result<DynamicArray<uint8>, ImageError>` writes an image as a PNG file:
@@ -274,7 +312,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded. 1,644 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded. 1,933 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -308,6 +346,10 @@ each other's:
 - **The header read of any format** (`tests/src/info.kama`): every fixture read as any format and as a PNG, to the
   same facts or the same refusal; each colour type's channels and bits, with and without a `tRNS`; the pixels' shape,
   the frames and the colour space; and what is refused before a format's reader, and passed on from PNG's.
+- **JPEG's header read** (`tests/src/jpeg.kama`, on JPEGs built marker by marker): each fact, the ICC profile's
+  numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
+  `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
+  any format, and every single-bit flip and every cut of a header read or refused with no trap.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out

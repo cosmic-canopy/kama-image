@@ -15,6 +15,7 @@
   "modules": {
     ".": { "visibility": "public" },
     "header": { "visibility": "public" },
+    "jpeg": { "visibility": "public" },
     "png": { "visibility": "public",
              "modules": { "detail": { "visibility": ["png"] } } }
   }

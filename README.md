@@ -1,9 +1,9 @@
 # @kama/image
 
 Image codecs for [kama](https://kama-lang.org), on every target kama builds for, the web included. **PNG decodes and
-encodes today;** JPEG, KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest follow, in the order
-[ROADMAP.md](ROADMAP.md) gives. It names no engine and needs no GPU, so a tool, a server, a content pipeline and a
-renderer use it alike.
+encodes today, and a PNG's or a JPEG's header reads alone;** JPEG, KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest
+follow, in the order [ROADMAP.md](ROADMAP.md) gives. It names no engine and needs no GPU, so a tool, a server, a content
+pipeline and a renderer use it alike.
 
 ```sh
 kama pkg add kama.json @kama/image --version ^0.1.0     # from the official registry, registry.kama-lang.org
@@ -39,6 +39,7 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 |---|---|
 | `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `ImageInfo` and `ImageFormat` |
 | `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported |
+| `image::jpeg` | `readHeader` and `JpegHeader`: a JPEG's facts to its frame header |
 | `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 
 Each format is a module of its own, so a program carries only the formats it imports.
@@ -84,7 +85,7 @@ A later format that vendors one will say so here.
 
 ## Tests
 
-`tests/` is one program, run natively and on the web under node, each in debug and release: 1,644 cases on each, and
+`tests/` is one program, run natively and on the web under node, each in debug and release: 1,933 cases on each, and
 every leg's encoded bytes held to every other's. Natively, the sweep decodes every single-bit flip and every truncation
 of every fixture libpng decodes, 1,323,740 decodes, reads each one's header too, and fails on a trap or where the two
 disagree. The expected answers are written by a script from libpng's own decode, never by hand. `tools/test.sh`, in the
