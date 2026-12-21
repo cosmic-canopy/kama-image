@@ -1,0 +1,62 @@
+// What libktx makes of each KTX2 fixture, filled by expected_ktx2.kama (generated from libktx by
+// tools/reference/ktx2.sh): the facts libktx keeps of a file it reads, or the error it refuses one with.
+
+import { std::collections::DynamicArray };
+
+export { Ktx2Table };
+
+type resource Ktx2Table {
+    DynamicArray<string> names;
+    DynamicArray<bool> reads;
+    DynamicArray<string> answers;   // a read file's facts, a refused one's error, a crashed one's status
+    DynamicArray<bool> crashes;
+    // the format sweep: the base file, sRGB or linear, each vkFormat put in its place, and libktx's answer, "read" or its
+    // error code's name
+    DynamicArray<string> formatBases;
+    DynamicArray<uint32> formatValues;
+    DynamicArray<string> formatAnswers;
+
+    public ctor make() {
+        this.names = DynamicArray.empty();
+        this.reads = DynamicArray.empty();
+        this.answers = DynamicArray.empty();
+        this.crashes = DynamicArray.empty();
+        this.formatBases = DynamicArray.empty();
+        this.formatValues = DynamicArray.empty();
+        this.formatAnswers = DynamicArray.empty();
+    }
+
+    fn void row(string name, bool read, string answer, bool crashed) {
+        this.names.add(item: give name);
+        this.reads.add(item: read);
+        this.answers.add(item: give answer);
+        this.crashes.add(item: crashed);
+    }
+
+    // A file libktx reads, and its facts as tools/reference/expected-ktx2.c prints them.
+    public fn void read(string name, string facts) { this.row(name: give name, read: true, answer: give facts, crashed: false); }
+    // A file libktx refuses, and its error code's name ("KTX1" for a KTX 1 file, which libktx reads as one).
+    public fn void refused(string name, string error) { this.row(name: give name, read: false, answer: give error, crashed: false); }
+    // A file that crashed libktx's reader, and the status it exited with.
+    public fn void crashed(string name, int32 status) {
+        string s = "${status}";
+        this.row(name: give name, read: false, answer: give s, crashed: true);
+    }
+
+    // What libktx makes of the `file` named, "srgb" or "linear", with `vkFormat` in its place.
+    public fn void format(string file, uint32 vkFormat, string error) {
+        this.formatBases.add(item: give file);
+        this.formatValues.add(item: vkFormat);
+        this.formatAnswers.add(item: give error);
+    }
+
+    public const fn isize count() { return this.names.length(); }
+    public const fn string nameAt(isize at) { return copy this.names[at]; }
+    public const fn bool readAt(isize at) { return this.reads[at]; }
+    public const fn string answerAt(isize at) { return copy this.answers[at]; }
+    public const fn bool crashedAt(isize at) { return this.crashes[at]; }
+    public const fn isize formatCount() { return this.formatValues.length(); }
+    public const fn string formatBaseAt(isize at) { return copy this.formatBases[at]; }
+    public const fn uint32 formatValueAt(isize at) { return this.formatValues[at]; }
+    public const fn string formatAnswerAt(isize at) { return copy this.formatAnswers[at]; }
+}

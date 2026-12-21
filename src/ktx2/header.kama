@@ -1,0 +1,636 @@
+// image::ktx2's header read (IMG-14; AGENTS.image.md § Decided, 6 and its decision of 2026-12-21): a KTX2's facts, read
+// as libktx reads them before its pixels, with no level read.
+//
+//   Result<Ktx2Header, ImageError> r = readHeader(bytes: file.view());
+//
+// It refuses what libktx refuses (KTX-Software at 7078dfd), in libktx's order, so a file Godot 4 loads through libktx is
+// read here: ktxCheckHeader2_ (lib/src/checkheader.c) on the header; then, in
+// ktxTexture2_constructFromStreamAndHeader (lib/src/texture2.c), the regions the index names held within the file, the
+// levels' lengths and their order, the DFD as ktxFormatSize_initFromDfd and dfdutils' interpretDFD check it, the
+// key/value data as ktxHashList_Deserialize (lib/src/hashlist.c) reads it with KTXorientation's and KTXanimData's
+// checks, and the supercompression global data. A file cut short is `Truncated` where it ends, one that is no KTX2
+// `Signature` at its first wrong byte, a KTX 1 file `Unsupported`, and every other refusal `Header`, or `Unsupported`
+// where libktx's is KTX_UNSUPPORTED_*, each at the byte that breaks the rule.
+//
+// It is stricter than libktx in five places, each where libktx reads bytes other than the ones the file names or gives
+// no single answer (AGENTS.image.md § Decided, 6): S1, the DFD where the specification puts it, straight after the level
+// index; S2, each level within the levels' own span, where libktx's check wraps around; S3, a descriptor block's size a
+// multiple of 4; S4, a basic block of at least 24 bytes before its samples are counted; S5, a key the read reads given
+// once.
+
+import {
+    std::collections::ConstView,
+    image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
+    image::ImageFormat, image::ImageInfo,
+};
+
+export { Ktx2Header, Ktx2Supercompression, readHeader };
+
+// The supercompression scheme the header names, each a KTX 2.0 specification's: none, BasisLZ, Zstandard, zlib, and
+// the UASTC HDR 6x6 intermediate. More may come as the specification adds them, so outside this package a `match` on
+// one needs `case _:`.
+@nonExhaustive
+type enum Ktx2Supercompression {
+    None,
+    BasisLz,
+    Zstd,
+    Zlib,
+    UastcHdr6x6Intermediate;
+}
+
+// A KTX2's facts, as its header, its DFD and its key/value data give them.
+type value Ktx2Header {
+    isize w = 0;
+    isize h = 0;
+    isize d = 0;
+    isize layerCount = 0;
+    isize faceCount = 1;
+    isize levelCount = 1;
+    uint32 format = 0;
+    Ktx2Supercompression scheme = Ktx2Supercompression::None;
+    uint8 model = 0;
+    uint8 primaries = 0;
+    uint8 transfer = 0;
+    bool premultiplied = false;
+    bool anim = false;
+    uint32 animDuration = 0;
+    uint32 animTimescale = 0;
+    uint32 animLoops = 0;
+    isize channelCount = 0;
+    isize bits = 0;
+    bool alpha = false;
+
+    ctor empty() { }
+    friend readHeader[empty, w, h, d, layerCount, faceCount, levelCount, format, scheme, model, primaries, transfer,
+                      premultiplied, anim, animDuration, animTimescale, animLoops, channelCount, bits, alpha];
+    friend channelsOf[channelCount, bits, alpha];
+
+    // The size the header gives, each as it is stored: a height of 0 for a 1D texture, a depth of 0 but for a 3D one.
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    public const fn isize depth() { return this.d; }
+    // The array's layers, 0 for a texture that is no array; its faces, 6 for a cube map; and its levels, 0 where the
+    // file asks for them to be generated.
+    public const fn isize layers() { return this.layerCount; }
+    public const fn isize faces() { return this.faceCount; }
+    public const fn isize levels() { return this.levelCount; }
+    // Its VkFormat, 0 (VK_FORMAT_UNDEFINED) for a Basis Universal or other format the DFD alone describes.
+    public const fn uint32 vkFormat() { return this.format; }
+    public const fn Ktx2Supercompression supercompression() { return this.scheme; }
+    // The DFD's colour model, primaries and transfer function, each the Khronos Data Format specification's code
+    // (KHR_DF_MODEL_*, KHR_DF_PRIMARIES_*, KHR_DF_TRANSFER_*), and its premultiplied-alpha flag.
+    public const fn uint8 colorModel() { return this.model; }
+    public const fn uint8 colorPrimaries() { return this.primaries; }
+    public const fn uint8 transferFunction() { return this.transfer; }
+    public const fn bool premultipliedAlpha() { return this.premultiplied; }
+    // Whether KTXanimData makes its layers an animation's frames, and its duration of a frame and timescale, in ticks
+    // and ticks a second, and its loop count, 0 forever; each 0 for a texture that is no animation.
+    public const fn bool animated() { return this.anim; }
+    public const fn uint32 duration() { return this.animDuration; }
+    public const fn uint32 timescale() { return this.animTimescale; }
+    public const fn uint32 loopCount() { return this.animLoops; }
+
+    // The DFD's primaries and transfer function where it names one `ColorSpace` has, each on its own, and otherwise
+    // unspecified, never assumed (§ Decided, 1 and 6): BT.709, BT.2020 and Display P3; linear, sRGB, PQ and HLG.
+    public const fn ColorSpace colorSpace() {
+        Primaries p = Primaries::Unspecified;
+        if (this.primaries == 1) { p = Primaries::Bt709; }
+        if (this.primaries == 4) { p = Primaries::Bt2020; }
+        if (this.primaries == 10) { p = Primaries::DisplayP3; }
+        Transfer t = Transfer::Unspecified;
+        if (this.transfer == 1) { t = Transfer::Linear; }
+        if (this.transfer == 2) { t = Transfer::Srgb; }
+        if (this.transfer == 8 || this.transfer == 9 || this.transfer == 19) { t = Transfer::Hlg; }
+        if (this.transfer == 10 || this.transfer == 11) { t = Transfer::Pq; }
+        return ColorSpace.make(primaries: p, transfer: t);
+    }
+
+    // Its facts as every format gives them: the size of a level 0 image, 1 high for a 1D texture; the channels, bits
+    // and alpha its DFD's samples give; square pixels, since KTX2 holds no pixel aspect; and an animation's layers as
+    // its frames.
+    public const fn ImageInfo info() {
+        return ImageInfo.make(format: ImageFormat::Ktx2, width: this.w, height: this.h == 0 ? 1 : this.h,
+                              channels: this.channelCount, bitDepth: this.bits, hasAlpha: this.alpha,
+                              colorSpace: this.colorSpace(), squarePixels: true, frames: this.anim ? this.layerCount : 1);
+    }
+}
+
+fn ImageError fault(ImageErrorKind kind, int64 at) { return ImageError.make(kind: kind, at: at, chunk: 0); }
+
+fn int64 le16(ConstView<uint8> b, isize at) { return cast<int64>(b[at]) | (cast<int64>(b[at + 1]) << 8); }
+fn int64 le32(ConstView<uint8> b, isize at) { return le16(b: b, at: at) | (le16(b: b, at: at + 2) << 16); }
+fn uint64 le64(ConstView<uint8> b, isize at) {
+    return cast<uint64>(le32(b: b, at: at)) | (cast<uint64>(le32(b: b, at: at + 4)) << 32);
+}
+
+fn bool within(int64 v, int64 lo, int64 hi) { return v >= lo && v <= hi; }
+
+// libktx's isProhibitedFormat: the scaled formats and the multi-planar ones (lib/src/vkformat_check.c).
+fn bool prohibited(int64 vk) {
+    if (vk >= 11 && vk <= 94) {
+        // R8 to A2B10G10R10 and R16 to R16G16B16A16, each format's USCALED and SSCALED, in pairs
+        InlineArray<int64>#(13) pairs = [11, 18, 25, 32, 39, 46, 53, 60, 66, 72, 79, 86, 93];
+        for (isize i = 0; i < 13; i = i + 1) { if (vk == pairs[i] || vk == pairs[i] + 1) { return true; } }
+        return false;
+    }
+    return within(v: vk, lo: 1000156002, hi: 1000156006) || within(v: vk, lo: 1000156012, hi: 1000156016)
+        || within(v: vk, lo: 1000156022, hi: 1000156026) || within(v: vk, lo: 1000156029, hi: 1000156033)
+        || within(v: vk, lo: 1000330000, hi: 1000330003);
+}
+
+// libktx's isValidFormat: every core format, then the extensions' formats it knows.
+fn bool valid(int64 vk) {
+    if (vk <= 184) { return true; }
+    return within(v: vk, lo: 1000054000, hi: 1000054007) || within(v: vk, lo: 1000066000, hi: 1000066013)
+        || vk == 1000156000 || vk == 1000156001 || within(v: vk, lo: 1000156007, hi: 1000156011)
+        || within(v: vk, lo: 1000156017, hi: 1000156021) || vk == 1000156027 || vk == 1000156028
+        || within(v: vk, lo: 1000288000, hi: 1000288029) || vk == 1000340000 || vk == 1000340001
+        || vk == 1000464000 || vk == 1000470000 || vk == 1000470001;
+}
+
+// libktx's isSrgbFormat.
+fn bool srgb(int64 vk) {
+    if (vk == 15 || vk == 22 || vk == 29 || vk == 36 || vk == 43 || vk == 50 || vk == 57) { return true; }
+    if (vk == 132 || vk == 134 || vk == 136 || vk == 138 || vk == 146 || vk == 148 || vk == 150 || vk == 152) { return true; }
+    if (vk >= 158 && vk <= 184) { return vk % 2 == 0; }   // ASTC's sRGB formats
+    if (within(v: vk, lo: 1000054004, hi: 1000054007)) { return true; }   // PVRTC's
+    return within(v: vk, lo: 1000288001, hi: 1000288028) && (vk - 1000288001) % 3 == 0;   // 3D ASTC's
+}
+
+// libktx's isNotSrgbFormatButHasSrgbVariant (lib/src/vkformat_check_variant.c).
+fn bool hasSrgbVariant(int64 vk) {
+    if (vk >= 9 && vk <= 56) {
+        InlineArray<int64>#(14) firsts = [9, 13, 16, 20, 23, 27, 30, 34, 37, 41, 44, 48, 51, 55];
+        for (isize i = 0; i < 14; i = i + 1) { if (vk == firsts[i] || vk == firsts[i] + 1) { return true; } }
+        return false;
+    }
+    if (vk == 131 || vk == 133 || vk == 135 || vk == 137 || vk == 145 || vk == 147 || vk == 149 || vk == 151) { return true; }
+    if (vk >= 157 && vk <= 183) { return vk % 2 == 1; }
+    if (within(v: vk, lo: 1000054000, hi: 1000054003)) { return true; }
+    return within(v: vk, lo: 1000288000, hi: 1000288027) && (vk - 1000288000) % 3 == 0;
+}
+
+// libktx's comparator for E5B9G9R9_UFLOAT_PACK32's basic block from its texel block dimensions on: the dimensions,
+// bytesPlane0 of 4 and the others 0, then its six samples, each colour's mantissa and its shared exponent.
+fn bool e5b9g9r9(ConstView<uint8> b, isize block) {
+    InlineArray<int64>#(27) want = [0, 4, 0,
+        0x00080000, 0, 0, 8448, 0x2004001B, 0, 15, 31,
+        0x01080009, 0, 0, 8448, 0x2104001B, 0, 15, 31,
+        0x02080012, 0, 0, 8448, 0x2204001B, 0, 15, 31];
+    for (isize i = 0; i < 27; i = i + 1) { if (le32(b: b, at: block + 12 + 4 * i) != want[i]) { return false; } }
+    return true;
+}
+
+// A sample of the basic block at `block`: its bit offset, its bits, its channel and its qualifiers.
+fn isize sampleAt(isize block, int64 i) { return block + 24 + 16 * cast<isize>(i); }
+fn int64 bitOffset(ConstView<uint8> b, isize block, int64 i) { return le16(b: b, at: sampleAt(block: block, i: i)); }
+fn int64 bitLength(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 2]) + 1; }
+fn int64 channel(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 15; }
+fn int64 qualifiers(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 0xF0; }
+
+// dfdutils' reconstructDFDBytesPlane0FromSamples: bytesPlane0 where the DFD gives 0, the deprecated mark of a
+// supercompressed texture.
+fn int64 rebuiltPlane0(ConstView<uint8> b, isize block, int64 count, int64 model) {
+    if (channel(b: b, block: block, i: 0) == 14) {
+        int64 len0 = bitLength(b: b, block: block, i: 0);
+        if (count == 1 && len0 == 24) { return 4; }
+        if (count == 2) {
+            if (len0 == 16) { return 4; }
+            if (len0 == 32 && channel(b: b, block: block, i: 1) == 13) { return 8; }
+        }
+    }
+    if (model == 163) { return 8; }
+    int64 largest = 0;
+    int64 at = 0;
+    for (int64 i = 0; i < count; i = i + 1) {
+        int64 off = bitOffset(b: b, block: block, i: i);
+        if (off > largest) { largest = off; at = i; }
+    }
+    return (largest + bitLength(b: b, block: block, i: at) + 7) >> 3;
+}
+
+// The slot interpretDFD keeps a channel in, red, green, blue or alpha, depth with red and stencil with green; -1 for a
+// channel it does not read.
+fn isize slotOf(int64 ch) {
+    if (ch == 0 || ch == 14) { return 0; }
+    if (ch == 1 || ch == 13) { return 1; }
+    if (ch == 2) { return 2; }
+    if (ch == 15) { return 3; }
+    return -1;
+}
+
+// dfdutils' interpretDFD's refusals, each KTX_UNSUPPORTED_TEXTURE_TYPE in libktx: where a sample breaks one, or the
+// field that does; none where it reads the DFD.
+fn Optional<ImageError> interpret(ConstView<uint8> b, isize dfd, isize block, int64 count, int64 model) {
+    ImageErrorKind no = ImageErrorKind::Unsupported;
+    if (count == 0) { return Optional::Some(value: fault(kind: no, at: cast<int64>(dfd + 10))); }
+    if (b[block + 17] != 0 || b[block + 18] != 0 || b[block + 19] != 0) {
+        return Optional::Some(value: fault(kind: no, at: cast<int64>(dfd + 20)));
+    }
+    if (le32(b: b, at: block + 20) != 0) { return Optional::Some(value: fault(kind: no, at: cast<int64>(dfd + 24))); }
+    bool packed = false;
+    bool hasSigned = false;
+    bool hasFloat = false;
+    for (int64 i = 0; i < count; i = i + 1) {
+        int64 off = bitOffset(b: b, block: block, i: i);
+        int64 len = bitLength(b: b, block: block, i: i);
+        if ((off & 7) != 0 || ((off + len) & 7) != 0) { packed = true; }
+        int64 q = qualifiers(b: b, block: block, i: i);
+        if ((q & 0x40) != 0) { hasSigned = true; }
+        if ((q & 0x80) != 0) { hasFloat = true; }
+    }
+    bool yuv = model == 2;
+    bool depthStencil = false;
+    if (yuv) {
+        for (int64 i = 0; i < count; i = i + 1) {
+            int64 ch = channel(b: b, block: block, i: i);
+            if (ch == 13 || ch == 14) { depthStencil = true; }
+            else if (ch != 0 && ch != 1 && ch != 2 && ch != 15) {
+                return Optional::Some(value: fault(kind: no, at: cast<int64>(sampleAt(block: block, i: i))));
+            }
+        }
+    } else if (model == 1) {
+        for (int64 i = 0; i < count; i = i + 1) {
+            if (le32(b: b, at: sampleAt(block: block, i: i) + 4) != 0) {
+                return Optional::Some(value: fault(kind: no, at: cast<int64>(sampleAt(block: block, i: i) + 4)));
+            }
+        }
+    } else {
+        return Optional::Some(value: fault(kind: no, at: cast<int64>(dfd + 12)));
+    }
+    for (int64 i = 0; i < count; i = i + 1) {
+        int64 ch = channel(b: b, block: block, i: i);
+        if (ch == 13 || ch == 14) { depthStencil = true; }
+    }
+    if (!depthStencil) {
+        for (int64 i = 0; i < count; i = i + 1) {
+            int64 q = qualifiers(b: b, block: block, i: i);
+            if (((q & 0x40) != 0) != hasSigned || ((q & 0x80) != 0) != hasFloat) {
+                return Optional::Some(value: fault(kind: no, at: cast<int64>(sampleAt(block: block, i: i))));
+            }
+        }
+    }
+    // Each sample in turn: a channel's next sample either a byte earlier (big-endian) or, unpacked, straight after
+    // (little-endian), one order for the whole block; a channel met again after another refused, but a YUV block's
+    // second Y, kept in alpha's slot while it is free.
+    InlineArray<int64>#(4) sizes = [0, 0, 0, 0];
+    int64 current = -1;
+    int64 curBit = 0;
+    int64 curByte = 0;
+    int64 curLen = 0;
+    bool determined = false;
+    bool big = false;
+    for (int64 i = 0; i < count; i = i + 1) {
+        isize at = sampleAt(block: block, i: i);
+        int64 bit = bitOffset(b: b, block: block, i: i);
+        int64 len = bitLength(b: b, block: block, i: i);
+        int64 ch = channel(b: b, block: block, i: i);
+        isize slot = slotOf(ch: ch);
+        if (slot < 0) { return Optional::Some(value: fault(kind: no, at: cast<int64>(at))); }
+        int64 byte = bit >> 3;
+        int64 bytes = packed ? len : len >> 3;
+        if (ch == current) {
+            if (packed) {
+                if (!(byte == curByte - 1 && ((curBit + curLen) & 7) == 0 && (bit & 7) == 0)) {
+                    return Optional::Some(value: fault(kind: no, at: cast<int64>(at)));
+                }
+                big = true;
+                determined = true;
+            } else if (byte == curByte - 1) {
+                if (determined && !big) { return Optional::Some(value: fault(kind: no, at: cast<int64>(at))); }
+                big = true;
+                determined = true;
+            } else if (byte == curByte + curLen) {
+                if (determined && big) { return Optional::Some(value: fault(kind: no, at: cast<int64>(at))); }
+                determined = true;
+            } else {
+                return Optional::Some(value: fault(kind: no, at: cast<int64>(at)));
+            }
+            curBit = bit;
+            curByte = byte;
+            curLen = bytes;
+            sizes[slot] = sizes[slot] + bytes;
+        } else {
+            current = ch;
+            curBit = bit;
+            curByte = byte;
+            curLen = bytes;
+            if (sizes[slot] != 0) {
+                if (yuv && ch == 0) {
+                    if (sizes[3] != 0) { return Optional::Some(value: fault(kind: no, at: cast<int64>(at))); }
+                    slot = 3;
+                } else {
+                    return Optional::Some(value: fault(kind: no, at: cast<int64>(at)));
+                }
+            }
+            sizes[slot] = bytes;
+        }
+    }
+    return Optional::None;
+}
+
+// Whether the key of `length` bytes at `at` is `name`.
+fn bool keyIs(ConstView<uint8> b, isize at, isize length, const ref string name) {
+    if (length != name.length()) { return false; }
+    for (isize i = 0; i < length; i = i + 1) { if (b[at + i] != name[i]) { return false; } }
+    return true;
+}
+
+// The channels, bits and alpha of the image the DFD describes: by its samples' channels for an uncompressed format, a
+// channel's samples one after another adding up, and by its model and the Khronos Data Format specification's channel
+// ids for a block format (AGENTS.image.md § Decided, 6).
+fn void channelsOf(ConstView<uint8> b, isize block, int64 count, int64 model, ref Ktx2Header h) {
+    bool seen1 = false;
+    bool seen15 = false;
+    InlineArray<bool>#(16) seen = [false, false, false, false, false, false, false, false,
+                                   false, false, false, false, false, false, false, false];
+    isize distinct = 0;
+    int64 widest = 0;
+    int64 run = 0;
+    int64 last = -1;
+    for (int64 i = 0; i < count; i = i + 1) {
+        int64 ch = channel(b: b, block: block, i: i);
+        isize c = cast<isize>(ch);
+        if (!seen[c]) { seen[c] = true; distinct = distinct + 1; }
+        int64 len = bitLength(b: b, block: block, i: i);
+        run = ch == last ? run + len : len;
+        if (run > widest) { widest = run; }
+        last = ch;
+    }
+    seen1 = seen[1];
+    seen15 = seen[15];
+    int64 ch0 = channel(b: b, block: block, i: 0);
+    isize channels = distinct > 4 ? 4 : distinct;
+    bool alpha = seen15;
+    isize bits = model < 128 ? cast<isize>(widest) : 8;
+    if (model == 128) { channels = seen1 ? 4 : 3; alpha = seen1; }
+    else if (model == 129 || model == 130 || model == 134 || model == 164 || model == 165) { channels = 4; alpha = true; }
+    else if (model == 131) { channels = 1; alpha = false; }
+    else if (model == 132) { channels = 2; alpha = false; }
+    else if (model == 133 || model == 167 || model == 168) { channels = 3; alpha = false; bits = 16; }
+    else if (model == 160) { channels = 3; alpha = false; }
+    else if (model == 161) {
+        if (seen[0]) { channels = seen1 ? 2 : 1; alpha = false; bits = 11; } else { channels = seen15 ? 4 : 3; }
+    } else if (model == 162) {
+        channels = ch0 == 3 ? 3 : 4;
+        alpha = channels == 4;
+        if ((qualifiers(b: b, block: block, i: 0) & 0x80) != 0) { bits = 16; }
+    } else if (model == 163) {
+        channels = count == 2 && channel(b: b, block: block, i: 1) == 15 ? 4 : 3;
+        alpha = channels == 4;
+    } else if (model == 166) {
+        channels = ch0 == 3 ? 4 : 3;
+        alpha = channels == 4;
+    }
+    h.channelCount = channels;
+    h.bits = bits;
+    h.alpha = alpha;
+}
+
+// The facts of the KTX2 in `bytes`, its header, level index, DFD, key/value data and supercompression global data read
+// and checked as libktx checks them, and none of its levels' data.
+fn Result<Ktx2Header, ImageError> readHeader(ConstView<uint8> bytes) {
+    isize n = bytes.length();
+    int64 size = cast<int64>(n);
+    // The identifier, «KTX 20»\r\n\x1A\n; a KTX 1 file's, «KTX 11», is one this package does not read.
+    InlineArray<uint8>#(12) id = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+    isize present = n < 12 ? n : 12;
+    for (isize i = 0; i < present; i = i + 1) {
+        if (bytes[i] != id[i]) {
+            bool ktx1 = n >= 12 && bytes[5] == 0x31 && bytes[6] == 0x31;
+            for (isize j = 0; j < 12 && ktx1; j = j + 1) { if (j != 5 && j != 6 && bytes[j] != id[j]) { ktx1 = false; } }
+            if (ktx1) { return Result::Err(error: fault(kind: ImageErrorKind::Unsupported, at: 5)); }
+            return Result::Err(error: fault(kind: ImageErrorKind::Signature, at: cast<int64>(i)));
+        }
+    }
+    if (n < 80) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: size)); }
+
+    int64 vk = le32(b: bytes, at: 12);
+    int64 width = le32(b: bytes, at: 20);
+    int64 height = le32(b: bytes, at: 24);
+    int64 depth = le32(b: bytes, at: 28);
+    int64 layers = le32(b: bytes, at: 32);
+    int64 faces = le32(b: bytes, at: 36);
+    int64 levelCount = le32(b: bytes, at: 40);
+    int64 ss = le32(b: bytes, at: 44);
+    int64 dfdOff = le32(b: bytes, at: 48);
+    int64 dfdLen = le32(b: bytes, at: 52);
+    int64 kvdOff = le32(b: bytes, at: 56);
+    int64 kvdLen = le32(b: bytes, at: 60);
+    uint64 sgdOff = le64(b: bytes, at: 64);
+    uint64 sgdLen = le64(b: bytes, at: 72);
+
+    // ktxCheckHeader2_: the format, the size, the faces, the supercompression and the levels.
+    if (prohibited(vk: vk)) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 12)); }
+    if (!valid(vk: vk)) { return Result::Err(error: fault(kind: ImageErrorKind::Unsupported, at: 12)); }
+    if ((ss == 1 || ss == 4) && vk != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 12)); }
+    if (width == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 20)); }
+    if (depth > 0 && height == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 24)); }
+    if (depth > 0 && layers > 0) { return Result::Err(error: fault(kind: ImageErrorKind::Unsupported, at: 32)); }
+    int64 dims = depth > 0 ? 3 : (height > 0 ? 2 : 1);
+    if (faces == 6) {
+        if (dims != 2 || width != height) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 36)); }
+    } else if (faces != 1) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 36));
+    }
+    int64 levels = levelCount == 0 ? 1 : levelCount;
+    if (ss > 4) { return Result::Err(error: fault(kind: ImageErrorKind::Unsupported, at: 44)); }
+    int64 widest = width > height ? width : height;
+    if (depth > widest) { widest = depth; }
+    if (levels > 32 || widest < (1i64 << (levels - 1))) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 40)); }
+
+    // The level index, then each region it names within the file.
+    int64 indexEnd = 80 + 24 * levels;
+    if (size < indexEnd) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: size)); }
+    uint64 fileSize = cast<uint64>(size);
+    if (dfdOff + dfdLen > size || kvdOff + kvdLen > size || sgdOff > fileSize || sgdLen > fileSize - sgdOff) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: size));
+    }
+    isize count = cast<isize>(levels);
+    for (isize i = 0; i < count; i = i + 1) {
+        uint64 off = le64(b: bytes, at: 80 + 24 * i);
+        uint64 len = le64(b: bytes, at: 88 + 24 * i);
+        if (off > fileSize || len > fileSize - off) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: size)); }
+    }
+    // Each level's length its uncompressed length where nothing is supercompressed; then each within the levels' span,
+    // which ends with level 0's, the largest, and starts with the smallest's, at the last entry's offset (S2: libktx's
+    // check wraps around below it).
+    if (ss == 0) {
+        for (isize i = 0; i < count; i = i + 1) {
+            if (le64(b: bytes, at: 88 + 24 * i) != le64(b: bytes, at: 96 + 24 * i)) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(96 + 24 * i)));
+            }
+        }
+    }
+    int64 first = cast<int64>(le64(b: bytes, at: 80 + 24 * (count - 1)));
+    int64 dataEnd = cast<int64>(le64(b: bytes, at: 80)) + cast<int64>(le64(b: bytes, at: 88));
+    for (isize i = 0; i < count; i = i + 1) {
+        int64 off = cast<int64>(le64(b: bytes, at: 80 + 24 * i));
+        int64 len = cast<int64>(le64(b: bytes, at: 88 + 24 * i));
+        if (off < first || off > dataEnd || len > dataEnd - off) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(80 + 24 * i)));
+        }
+    }
+
+    // The DFD: there, at least its total and a block's first words, and where the specification puts it (S1: libktx
+    // reads it from there whatever its offset says).
+    if (dfdOff == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 48)); }
+    if (dfdLen < 16) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 52)); }
+    if (dfdOff != indexEnd) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 48)); }
+    isize dfd = cast<isize>(dfdOff);
+    isize block = dfd + 4;
+    int64 total = le32(b: bytes, at: dfd);
+    if (total != dfdLen) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff)); }
+    // ktxFormatSize_initFromDfd: a Khronos basic block first, the blocks filling the DFD, each a multiple of 4 bytes
+    // (S3: libktx steps by a size's whole words).
+    if (le32(b: bytes, at: block) != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 4)); }
+    int64 left = total - 4;
+    isize walk = block;
+    while (left > 8) {
+        int64 bs = le16(b: bytes, at: walk + 6);
+        if (bs == 0 || bs > left || bs % 4 != 0) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(walk + 6)));
+        }
+        left = left - bs;
+        walk = walk + cast<isize>(bs);
+    }
+    if (left != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(walk))); }
+    if (le16(b: bytes, at: block + 4) != 2) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 8)); }
+    if (total < 44) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff)); }
+    // S4: a basic block holds its 24 bytes before its samples are counted (libktx's count wraps around below them).
+    int64 blockSize = le16(b: bytes, at: block + 6);
+    if (blockSize < 24) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 10)); }
+    int64 samples = ((blockSize >> 2) - 6) / 4;
+    int64 model = cast<int64>(bytes[block + 8]);
+    int64 transfer = cast<int64>(bytes[block + 10]);
+    int64 plane0 = cast<int64>(bytes[block + 16]);
+    int64 plane1 = cast<int64>(bytes[block + 17]);
+    if (plane0 == 0) {
+        plane0 = rebuiltPlane0(b: bytes, block: block, count: samples, model: model);
+        if (plane0 > 255) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 20)); }
+        if (model == 163 && samples == 2) { plane1 = 8; }
+    }
+    if (model < 128) {
+        int64 ch0 = channel(b: bytes, block: block, i: 0);
+        if (ch0 == 14) {
+            if (samples != 1 && samples != 2) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 10)); }
+        } else if (ch0 != 13 && !(samples == 6 && e5b9g9r9(b: bytes, block: block))) {
+            Optional<ImageError> refused = interpret(b: bytes, dfd: dfd, block: block, count: samples, model: model);
+            match (refused) {
+                case Some(value: e): { return Result::Err(error: e); }
+                case None: { }
+            };
+        }
+    }
+    // The constructor's checks of the DFD: its basic block's size, the transfer function and the format's sRGB-ness,
+    // the model a supercompression scheme needs, its samples, and a 16-byte block's size.
+    if ((blockSize - 24) % 16 != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 10)); }
+    if (transfer > 19) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 14)); }
+    if (srgb(vk: vk) && transfer != 2) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 14)); }
+    if (hasSrgbVariant(vk: vk) && transfer == 2) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 14)); }
+    if ((ss == 1 && model != 163) || (ss == 4 && model != 168)) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 12));
+    }
+    if (samples == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 10)); }
+    if (model == 163 || model == 166) {
+        if (samples > 2 || (samples == 2 && model == 166)) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 10));
+        }
+        if (bytes[block + 12] != 3 || bytes[block + 13] != 3 || bytes[block + 14] != 0 || bytes[block + 15] != 0) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 16));
+        }
+    }
+    bool sixteen = model == 166 || model == 167 || model == 168 || model == 162 || model == 129 || model == 130
+        || model == 132 || model == 133 || model == 134;
+    if (sixteen && (plane0 + plane1) * 8 != 128) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: dfdOff + 20)); }
+
+    // Key/value data, straight after the DFD where there is any: each entry's length within it, its key ended by a NUL
+    // and neither empty nor opened by a byte-order mark; then KTXorientation one entry a dimension, and KTXanimData 12
+    // bytes on an array. A key the read reads is given once (S5: which of its entries libktx finds depends on its hash
+    // table).
+    Ktx2Header h = Ktx2Header.empty();
+    if (kvdLen > 0) {
+        if (kvdOff != ((dfdOff + dfdLen + 3) / 4) * 4) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 56)); }
+        isize start = cast<isize>(kvdOff);
+        isize end = start + cast<isize>(kvdLen);
+        isize at = start;
+        isize orientation = -1;
+        int64 orientationLength = 0;
+        isize animation = -1;
+        int64 animationLength = 0;
+        while (at < end) {
+            if (at + 6 > end) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(at))); }
+            int64 entry = le32(b: bytes, at: at);
+            if (cast<int64>(at) + 4 + entry > cast<int64>(end)) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(at)));
+            }
+            isize key = at + 4;
+            isize length = cast<isize>(entry);
+            isize k = 0;
+            while (k < length && bytes[key + k] != 0) { k = k + 1; }
+            if (k == length || k == 0 || (k >= 3 && bytes[key] == 0xEF && bytes[key + 1] == 0xBB && bytes[key + 2] == 0xBF)) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(key)));
+            }
+            if (keyIs(b: bytes, at: key, length: k, name: "KTXorientation")) {
+                if (orientation >= 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(at))); }
+                orientation = at;
+                orientationLength = entry - cast<int64>(k) - 1;
+            }
+            if (keyIs(b: bytes, at: key, length: k, name: "KTXanimData")) {
+                if (animation >= 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(at))); }
+                animation = at;
+                animationLength = entry - cast<int64>(k) - 1;
+            }
+            at = key + ((length + 3) / 4) * 4;
+        }
+        if (orientation >= 0 && orientationLength != dims + 1) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(orientation)));
+        }
+        if (animation >= 0) {
+            if (animationLength != 12 || layers == 0) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(animation)));
+            }
+            isize value = animation + 4 + 12;
+            h.anim = true;
+            h.animDuration = cast<uint32>(le32(b: bytes, at: value));
+            h.animTimescale = cast<uint32>(le32(b: bytes, at: value + 4));
+            h.animLoops = cast<uint32>(le32(b: bytes, at: value + 8));
+        }
+    } else if (kvdOff != 0) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 56));
+    }
+
+    // Supercompression global data: BasisLZ's and the UASTC HDR intermediate's, which each needs, and no other's.
+    if (sgdLen > 0) {
+        if (ss == 0 || ss == 2 || ss == 3) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 72)); }
+    } else {
+        if (sgdOff != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 64)); }
+        if (ss == 1 || ss == 4) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 72)); }
+    }
+
+    // A size past the target's `isize`, 2^31 on a 32-bit one such as wasm32, is past what it can hold.
+    Optional<isize> wide = try cast<isize>(width);
+    Optional<isize> high = try cast<isize>(height);
+    Optional<isize> deep = try cast<isize>(depth);
+    Optional<isize> layered = try cast<isize>(layers);
+    isize wv = match (wide) { case Some(value: v): v; case None: { return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: 20)); } };
+    isize hv = match (high) { case Some(value: v): v; case None: { return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: 24)); } };
+    isize dv = match (deep) { case Some(value: v): v; case None: { return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: 28)); } };
+    isize lv = match (layered) { case Some(value: v): v; case None: { return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: 32)); } };
+    h.w = wv;
+    h.h = hv;
+    h.d = dv;
+    h.layerCount = lv;
+    h.faceCount = cast<isize>(faces);
+    h.levelCount = cast<isize>(levelCount);
+    h.format = cast<uint32>(vk);
+    h.scheme = ss == 1 ? Ktx2Supercompression::BasisLz : ss == 2 ? Ktx2Supercompression::Zstd
+        : ss == 3 ? Ktx2Supercompression::Zlib : ss == 4 ? Ktx2Supercompression::UastcHdr6x6Intermediate
+        : Ktx2Supercompression::None;
+    h.model = bytes[block + 8];
+    h.primaries = bytes[block + 9];
+    h.transfer = bytes[block + 10];
+    h.premultiplied = (bytes[block + 11] & 1) != 0;
+    channelsOf(b: bytes, block: block, count: samples, model: model, h: ref h);
+    return Result::Ok(value: h);
+}

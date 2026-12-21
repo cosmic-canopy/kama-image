@@ -21,6 +21,12 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   animation's frames and loop count, each frame's bitstream header read and none of its pixels; refused as the demuxer
   refuses it, and a `VP8X` of any size but 10 as `WebPGetFeatures` refuses it; `ImageFormat::WebP`, read by
   `image::header::readHeader` from a first byte of `R`.
+- `image::ktx2::readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its
+  pixels, the reader Godot 4 reads KTX through: its size with depth, layers, faces and levels, `vkFormat`,
+  supercompression scheme, the DFD's colour model, primaries, transfer function and premultiplied alpha, and a
+  `KTXanimData` animation; and as an `ImageInfo`, the channels, bits and alpha its DFD's samples give and its colour
+  space. Refused as libktx refuses it, and stricter in five places where libktx reads other bytes than the file names
+  or has no single answer; `ImageFormat::Ktx2`, read by `image::header::readHeader` from a first byte of `0xAB`.
 
 ### Changed
 

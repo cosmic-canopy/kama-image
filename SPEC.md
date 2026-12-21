@@ -15,7 +15,9 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
   gives for any format;
 - **JPEG's header** (IMG-14's second part): read to its frame header, as libjpeg-turbo refuses it there;
 - **WebP's header** (IMG-14's third part, 2026-12-20): read as libwebp's demuxer reads it, each frame's bitstream
-  header with it, as Chrome and Firefox refuse it.
+  header with it, as Chrome and Firefox refuse it;
+- **KTX2's header** (IMG-14's fourth part, 2026-12-21): read as libktx reads it before its pixels, its DFD and
+  key/value data with it, as Godot 4 refuses it.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -132,11 +134,11 @@ height maps and masks; any other image decodes as without it. A caller raises or
 first byte and reads that format's header with no pixel decoded, held to `options`' limits as a decode is. It is a
 module of its own, so a program that reads headers imports no decoder.
 
-- **`ImageFormat`** (`@nonExhaustive`): `Png`, `Jpeg` and `WebP`, with `name()` (`"PNG"`, `"JPEG"`, `"WebP"`) and
-  `mimeType()` (`"image/png"`, `"image/jpeg"`, `"image/webp"`). A first byte of 137 is read as a PNG, of `0xFF` as a
-  JPEG, and of `R` (`0x52`) as a WebP.
+- **`ImageFormat`** (`@nonExhaustive`): `Png`, `Jpeg`, `WebP` and `Ktx2`, with `name()` (`"PNG"`, `"JPEG"`, `"WebP"`,
+  `"KTX2"`) and `mimeType()` (`"image/png"`, `"image/jpeg"`, `"image/webp"`, `"image/ktx2"`). A first byte of 137 is
+  read as a PNG, of `0xFF` as a JPEG, of `R` (`0x52`) as a WebP, and of `0xAB` as a KTX2.
 - **`ImageInfo`**, a value, built with `ImageInfo.make(…)` from a format's own header (`PngHeader.info()`,
-  `JpegHeader.info()`, `WebPHeader.info()`):
+  `JpegHeader.info()`, `WebPHeader.info()`, `Ktx2Header.info()`):
   - `format()`, `width()` and `height()`;
   - `channels()`, 1 to 4 with the alpha counted: grey 1, grey with alpha 2, colour 3, colour with alpha 4, whether the
     alpha is stored or a key's (a PNG's `tRNS`), a palette's entries counting as colour, and a JPEG's four components
@@ -296,6 +298,61 @@ first) is walked to its end by its chunks' headers.
   refuse, as Chrome does through `WebPGetFeatures` for a still image with no alpha. The flags' reserved bits are refused
   as the demuxer refuses them, where RFC 9649 has a reader ignore them.
 
+## KTX2's header
+
+`image::ktx2::readHeader(bytes:) -> Result<Ktx2Header, ImageError>` reads a KTX2 as libktx reads it before its pixels,
+the reader Godot 4 reads KTX through (KTX-Software at `7078dfd`: `ktxCheckHeader2_` in `lib/src/checkheader.c`;
+`ktxTexture2_constructFromStreamAndHeader` and `ktxFormatSize_initFromDfd` in `lib/src/texture2.c`; `interpretDFD` in
+`external/dfdutils/interpretdfd.c`; `ktxHashList_Deserialize` in `lib/src/hashlist.c`), in libktx's order. It reads the
+header, the level index, the DFD, the key/value data and the supercompression global data's place, no level's data, and
+takes no options. Every error names no chunk.
+
+- **`Ktx2Header`**, a value:
+  - `width()`, `height()` and `depth()`, as stored: a height of 0 for a 1D texture, a depth of 0 but for a 3D one;
+  - `layers()`, 0 for a texture that is no array; `faces()`, 6 for a cube map; `levels()`, 0 where the file asks for
+    them to be generated;
+  - `vkFormat()`, 0 for a format the DFD alone describes, and `supercompression()`, a `Ktx2Supercompression`
+    (`@nonExhaustive`: `None`, `BasisLz`, `Zstd`, `Zlib`, `UastcHdr6x6Intermediate`);
+  - `colorModel()`, `colorPrimaries()` and `transferFunction()`, the basic block's codes as the Khronos Data Format
+    specification numbers them, and `premultipliedAlpha()`, its flag;
+  - `animated()`, a `KTXanimData` entry, and its `duration()`, `timescale()` and `loopCount()`, each 0 for no animation;
+  - `colorSpace()`: BT.709, BT.2020 and Display P3 primaries, and linear, sRGB, PQ (EOTF and OETF) and HLG (EOTF, OETF
+    and unnormalized OETF) transfer functions, each on its own, and otherwise unspecified;
+  - `info()`, its facts as an `ImageInfo`: a level 0 image's size, 1 high for a 1D texture; square pixels; an
+    animation's layers as its frames, else 1; and the channels, bits and alpha the DFD gives:
+
+    | model | channels, bits, alpha |
+    |---|---|
+    | uncompressed (below 128) | a channel for each channel id its samples name, at most 4, alpha where one is 15; bits the widest channel's, a channel's samples one after another adding up (E5B9G9R9's 14) |
+    | BC1A | 4 with alpha where a sample is channel 1, else 3; 8 bits |
+    | BC2, BC3, BC7, PVRTC, PVRTC2 | 4 with alpha; 8 bits |
+    | BC4; BC5 | 1; 2; 8 bits |
+    | BC6H, UASTC HDR 4x4 and 6x6 | 3; 16 bits |
+    | ETC1 | 3; 8 bits |
+    | ETC2 | EAC's red (channel 0), with its green 2, else 1, at 11 bits; else 3, 4 with alpha where a sample is 15, 8 bits |
+    | ASTC | 3 where its sample is channel 3 (RGB), else 4 with alpha; 16 bits where its sample is float, else 8 |
+    | ETC1S | 4 with alpha where its second sample is channel 15, else 3; 8 bits |
+    | UASTC | 4 with alpha where its sample is channel 3 (RGBA), else 3; 8 bits |
+    | any other at 128 or more | as uncompressed, at 8 bits |
+
+- **Refused,** as libktx refuses a file:
+
+  | kind | when |
+  |---|---|
+  | `Signature` | the file does not start with KTX2's identifier, `«KTX 20»\r\n\x1A\n`, at the first byte that differs |
+  | `Truncated` | the file ends before its 80-byte header or its level index, or before a region the index names: the DFD, the key/value data, the supercompression global data or a level, each at the file's end |
+  | `Unsupported` | a KTX 1 file, at byte 5; a `vkFormat` past libktx's list; an array of 3D textures; a supercompression scheme past 4; a DFD `interpretDFD` cannot read (no sample, a second plane, a sample position, mixed signed or float channels, a channel id it does not know, a channel's samples neither one byte before another nor, unpacked, straight after, a channel met again, or a colour model but RGBSDA or YUVSDA), at the sample or field |
+  | `Header` | a prohibited `vkFormat` (a scaled or multi-planar format); one with BasisLZ or the UASTC HDR intermediate; a width of 0, or a depth without a height; a cube map that is not 2D and square, or faces but 1 and 6; more levels than 32 or than the size halves to; a level whose length is not its uncompressed length with no supercompression, or one outside the levels' span; a DFD at no offset, under 16 bytes, not straight after the level index, or whose total is not its length; a first block that is not a Khronos basic block of version 2, blocks that do not fill the DFD, one whose size is not a multiple of 4, a DFD under 44 bytes or a basic block under 24; a rebuilt `bytesPlane0` past 255; a depth format of more than two samples; a basic block not 24 bytes and whole samples; a transfer function past 19, or not sRGB's for an sRGB format, or sRGB's for a format with an sRGB variant; BasisLZ without ETC1S or the UASTC HDR intermediate without its model; no sample; ETC1S or UASTC of too many samples or not 4 by 4 blocks; a 16-byte block format whose block is not 16 bytes; key/value data not straight after the DFD, an entry past it, a key without its NUL, empty or opened by a byte-order mark, a `KTXorientation` not one letter a dimension, a `KTXanimData` not 12 bytes or on no array, or either given twice; key/value data or supercompression global data at an offset with no length; supercompression global data with no scheme that takes it, or none where BasisLZ or the UASTC HDR intermediate needs it |
+  | `Limit` | a width, height, depth or layer count past the target's `isize`, 2³¹ on wasm32 |
+
+  It is stricter than libktx in five places, each where libktx reads bytes other than the ones the file names, or has
+  no single answer: the DFD where the specification puts it, straight after the level index, where libktx reads it
+  from there whatever its offset says; every level within the levels' span, where libktx's check wraps around below
+  the smallest level's offset; a descriptor block's size a multiple of 4, as the specification requires, where
+  libktx's walk steps by the size's whole words; a basic block of at least 24 bytes before its samples are counted,
+  where libktx's count wraps around and `interpretDFD` reads past the DFD; and a `KTXorientation` or `KTXanimData`
+  given once, as the specification requires, where which of a key's entries libktx finds depends on its hash table.
+
 ## PNG encoding
 
 `image::png::encode(image:, options:) -> Result<DynamicArray<uint8>, ImageError>` writes an image as a PNG file:
@@ -393,6 +450,14 @@ each other's:
   animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
   four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files
   read as any format, and every single-bit flip and every cut of three of them read or refused with no trap.
+- **KTX2's header read** (`tests/src/ktx2.kama`, on 32 files `ktx create` wrote and 138 crafted field by field,
+  `tools/reference/ktx2-real.sh` and `craft-ktx2.mjs`): each file's facts or its refusal's kind and byte; each held to
+  libktx's answer, its facts or its refusal's kind (`tests/src/expected_ktx2.kama`, from `tools/reference/ktx2.sh`),
+  but the five stricter places, each listed with its reason and each required to differ; 306 `vkFormat`s, each
+  libktx's `vkformat_enum.h` names, each from 0 to 200 and ten others, on an sRGB file and a linear one, read where
+  libktx reads it and refused as libktx's error names where it refuses it, 612 in all; a width, height, depth or layer
+  count of 2³¹ read as libktx reads it where `isize` holds it, and refused as `Limit` at its field on wasm32; the same
+  files read as any format; and every single-bit flip and every cut of five of them read or refused with no trap.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out

@@ -1,0 +1,554 @@
+// KTX2's header read (IMG-14; AGENTS.image.md § Decided, 6 and its decision of 2026-12-21): a KTX2's facts, read as
+// libktx reads them before its pixels (KTX-Software at 7078dfd: ktxCheckHeader2_, ktxTexture2_constructFromStreamAndHeader,
+// ktxFormatSize_initFromDfd, dfdutils' interpretDFD and ktxHashList_Deserialize), the reader Godot 4 reads KTX through.
+//
+// Every fixture under tests/fixtures/ktx2/, real (tools/reference/ktx2-real.sh, `ktx create`) and crafted
+// (tools/reference/craft-ktx2.mjs), is held to the read's own answer, its kind and byte or its facts; then to libktx's
+// answer (tests/src/expected_ktx2.kama, from tools/reference/ktx2.sh), but in the five places the read is stricter, each
+// listed with its reason, and each of which must still differ; then the same files read as any format; then every flip
+// and cut of five of them.
+
+import {
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray,
+    image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::Primaries, image::Transfer,
+    image::DecodeOptions,
+    image::ktx2::readHeader as readKtx2Header, image::ktx2::Ktx2Header, image::ktx2::Ktx2Supercompression,
+    image::header::readHeader,
+    Run, expect, Ktx2Table, fillKtx2Expected,
+};
+
+export { ktx2HeaderCases };
+
+fn DynamicArray<uint8> fixture(const ref string name) {
+    string path = "fixtures/ktx2/${name}";
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+    return match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+}
+
+// Whether this target's isize holds 2^31, as a 64-bit target's does and wasm32's does not. The value is made at run
+// time: kama 0.9.1111 refuses `try cast<isize>` of the literal for wasm32 while compiling it.
+fn bool holds31() {
+    int64 big = 1;
+    big = big << 31;
+    Optional<isize> v = try cast<isize>(big);
+    return v.isSome();
+}
+
+// The fixtures with a size of 2^31, which libktx, on a 64-bit host, reads, and a 32-bit target's isize cannot hold: the
+// read refuses each there as Limit (SPEC.md § KTX2's header).
+fn bool past31(const ref string name) {
+    return name == "crafted/width-2-31.ktx2" || name == "crafted/height-2-31.ktx2" || name == "crafted/depth-2-31.ktx2"
+        || name == "crafted/layers-2-31.ktx2";
+}
+
+fn string primariesName(Primaries p) {
+    return match (p) {
+        case Unspecified: "Unspecified"; case Bt709: "Bt709"; case DisplayP3: "DisplayP3"; case Bt2020: "Bt2020";
+        case Custom: "Custom"; case IccProfile: "IccProfile"; case _: "another";
+    };
+}
+
+fn string transferName(Transfer t) {
+    return match (t) {
+        case Unspecified: "Unspecified"; case Srgb: "Srgb"; case Linear: "Linear"; case Gamma: "Gamma"; case Pq: "Pq";
+        case Hlg: "Hlg"; case IccProfile: "IccProfile"; case _: "another";
+    };
+}
+
+fn string supercompressionName(Ktx2Supercompression s) {
+    return match (s) {
+        case None: "None"; case BasisLz: "BasisLZ"; case Zstd: "Zstd"; case Zlib: "Zlib";
+        case UastcHdr6x6Intermediate: "UastcHdr6x6Intermediate"; case _: "another";
+    };
+}
+
+fn uint32 supercompressionCode(Ktx2Supercompression s) {
+    return match (s) {
+        case None: 0ui32; case BasisLz: 1ui32; case Zstd: 2ui32; case Zlib: 3ui32; case UastcHdr6x6Intermediate: 4ui32; case _: 99ui32;
+    };
+}
+
+// A header's facts in one line: its own, as the file stores them, then its `ImageInfo`'s.
+fn string described(const ref Ktx2Header h) {
+    isize w = h.width(); isize hh = h.height(); isize d = h.depth();
+    isize l = h.layers(); isize f = h.faces(); isize lv = h.levels();
+    uint32 vk = h.vkFormat();
+    string ss = supercompressionName(s: h.supercompression());
+    uint8 m = h.colorModel(); uint8 p = h.colorPrimaries(); uint8 t = h.transferFunction();
+    string pm = h.premultipliedAlpha() ? " premultiplied" : "";
+    string anim = "";
+    if (h.animated()) {
+        uint32 dur = h.duration(); uint32 ts = h.timescale(); uint32 loops = h.loopCount();
+        anim = " animation ${dur}/${ts} loops ${loops}";
+    }
+    ImageInfo i = h.info();
+    isize c = i.channels(); isize b = i.bitDepth();
+    string a = i.hasAlpha() ? " alpha" : "";
+    string pn = primariesName(p: i.colorSpace().primaries);
+    string tn = transferName(t: i.colorSpace().transfer);
+    isize fr = i.frames(); isize iw = i.width(); isize ih = i.height();
+    string sq = i.squarePixels() ? "" : " not square";
+    return "${w}x${hh}x${d} layers ${l} faces ${f} levels ${lv} vkFormat ${vk} ${ss} model ${m} primaries ${p} transfer ${t}${pm}${anim}; ${c} channels ${b} bits${a} ${pn} ${tn} frames ${fr} ${iw}x${ih}${sq}";
+}
+
+fn string kindName(ImageErrorKind k) {
+    return match (k) {
+        case Signature: "Signature"; case Truncated: "Truncated"; case Header: "Header"; case Unsupported: "Unsupported";
+        case Limit: "Limit"; case ChunkType: "ChunkType"; case ChunkCrc: "ChunkCrc"; case ChunkOrder: "ChunkOrder";
+        case Palette: "Palette"; case Data: "Data"; case DataChecksum: "DataChecksum"; case Samples: "Samples";
+        case Metadata: "Metadata"; case _: "another";
+    };
+}
+
+// The read's answer for a file: its facts, or the kind of its refusal and the byte it names.
+fn string answerOf(const ref DynamicArray<uint8> file) {
+    Result<Ktx2Header, ImageError> r = readKtx2Header(bytes: file.view());
+    return match (r) {
+        case Ok(value: h): described(h: h);
+        case Err(error: e): {
+            string k = kindName(k: e.kind());
+            int64 at = e.at();
+            uint32 chunk = e.chunk();
+            := chunk == 0 ? "refused ${k} at ${at}" : "refused ${k} at ${at} in chunk ${chunk}";
+        }
+    };
+}
+
+// The same answer in libktx's terms, as tools/reference/expected-ktx2.c prints a file it reads.
+fn string libktxFacts(const ref Ktx2Header h) {
+    isize w = h.width(); isize hh = h.height(); isize d = h.depth();
+    isize dims = d > 0 ? 3 : (hh > 0 ? 2 : 1);
+    isize bh = dims == 1 ? 1 : hh;
+    isize bd = dims == 3 ? d : 1;
+    isize ly = h.layers() > 0 ? h.layers() : 1;
+    bool arr = h.layers() > 0;
+    isize f = h.faces();
+    isize lv = h.levels() > 0 ? h.levels() : 1;
+    bool gen = h.levels() == 0;
+    uint32 vk = h.vkFormat();
+    uint32 ss = supercompressionCode(s: h.supercompression());
+    uint8 m = h.colorModel(); uint8 p = h.colorPrimaries(); uint8 t = h.transferFunction();
+    int32 fl = h.premultipliedAlpha() ? 1 : 0;
+    bool vid = h.animated();
+    return "${w}x${bh}x${bd} dimensions ${dims} layers ${ly} array ${arr} faces ${f} levels ${lv} generated ${gen} vkFormat ${vk} supercompression ${ss} model ${m} primaries ${p} transfer ${t} flags ${fl} video ${vid}";
+}
+
+// libktx's error codes as the read's kinds: a file cut short, no KTX at all, a broken one, and one it does not read.
+fn Optional<ImageErrorKind> kindOfLibktx(const ref string error) {
+    if (error == "KTX_FILE_UNEXPECTED_EOF") { return Optional::Some(value: ImageErrorKind::Truncated); }
+    if (error == "KTX_UNKNOWN_FILE_FORMAT") { return Optional::Some(value: ImageErrorKind::Signature); }
+    if (error == "KTX_FILE_DATA_ERROR" || error == "KTX_INVALID_VALUE") { return Optional::Some(value: ImageErrorKind::Header); }
+    if (error == "KTX_UNSUPPORTED_TEXTURE_TYPE" || error == "KTX_UNSUPPORTED_FEATURE" || error == "KTX1") {
+        return Optional::Some(value: ImageErrorKind::Unsupported);
+    }
+    return Optional::None;
+}
+
+// Whether the read agrees with libktx on a file: both read it to the same facts, or both refuse it as one kind.
+fn bool agrees(const ref DynamicArray<uint8> file, bool libktxReads, const ref string libktxAnswer) {
+    Result<Ktx2Header, ImageError> r = readKtx2Header(bytes: file.view());
+    return match (r) {
+        case Ok(value: h): { string mine = libktxFacts(h: h); := libktxReads && mine == libktxAnswer; }
+        case Err(error: e): {
+            Optional<ImageErrorKind> want = kindOfLibktx(error: libktxAnswer);
+            := !libktxReads && match (want) { case Some(value: k): k == e.kind(); case None: false; };
+        }
+    };
+}
+
+// The read's own answer for every fixture, written from each file's layout (craft-ktx2.mjs builds a base file with
+// its level index at 80, its DFD straight after it, at 104 for one level, any key/value data after that, and its levels
+// 16-aligned; each real file's facts are its own header's and DFD's), and the rules AGENTS.image.md settles.
+type resource Own {
+    DynamicArray<string> names;
+    DynamicArray<string> wants;
+
+    public ctor make() { this.names = DynamicArray.empty(); this.wants = DynamicArray.empty(); }
+    public fn void put(string name, string want) { this.names.add(item: give name); this.wants.add(item: give want); }
+    public const fn isize count() { return this.names.length(); }
+    public const fn string nameAt(isize at) { return copy this.names[at]; }
+    public const fn string wantAt(isize at) { return copy this.wants[at]; }
+    public const fn bool has(const ref string name) {
+        for (isize i = 0; i < this.names.length(); i = i + 1) { if (this.names[i] == name) { return true; } }
+        return false;
+    }
+}
+
+fn void fillOwn(ref Own o) {
+    // Real files, as `ktx create` wrote them.
+    o.put(name: "real/array.ktx2", want: "4x4x0 layers 3 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/astc-hdr.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 1000066000 None model 162 primaries 1 transfer 1; 4 channels 16 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "real/astc.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 158 None model 162 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/bc1-rgb.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 131 None model 128 primaries 1 transfer 1; 3 channels 8 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/bc1-rgba.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 134 None model 128 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/bc4.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 139 None model 131 primaries 1 transfer 1; 1 channels 8 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/bc5.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 141 None model 132 primaries 1 transfer 1; 2 channels 8 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/bc6h.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 143 None model 133 primaries 1 transfer 1; 3 channels 16 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/bc7.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 146 None model 134 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/cube.ktx2", want: "4x4x0 layers 0 faces 6 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/d24s8.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 129 None model 1 primaries 0 transfer 1; 2 channels 24 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "real/d32.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 126 None model 1 primaries 0 transfer 1; 1 channels 32 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "real/e5b9g9r9.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 123 None model 1 primaries 1 transfer 1; 3 channels 14 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/eac-r11.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 153 None model 161 primaries 1 transfer 1; 1 channels 11 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/eac-rg11.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 156 None model 161 primaries 1 transfer 1; 2 channels 11 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/etc1s-rgb.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 0 BasisLZ model 163 primaries 1 transfer 2; 3 channels 8 bits Bt709 Srgb frames 1 8x8");
+    o.put(name: "real/etc1s-rgba.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 0 BasisLZ model 163 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 8x8");
+    o.put(name: "real/etc2-rgb.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 148 None model 161 primaries 1 transfer 2; 3 channels 8 bits Bt709 Srgb frames 1 4x4");
+    o.put(name: "real/etc2-rgba.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 151 None model 161 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "real/etc2-rgba1.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 149 None model 161 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "real/line.ktx2", want: "4x0x0 layers 0 faces 1 levels 1 vkFormat 37 None model 1 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x1");
+    o.put(name: "real/mips.ktx2", want: "4x4x0 layers 0 faces 1 levels 3 vkFormat 37 None model 1 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "real/r8.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 9 None model 1 primaries 1 transfer 1; 1 channels 8 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/rgb565.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 4 None model 1 primaries 1 transfer 1; 3 channels 6 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/rgba16f.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 97 None model 1 primaries 1 transfer 1; 4 channels 16 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "real/rgba8-srgb.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 8x8");
+    o.put(name: "real/s8.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 127 None model 1 primaries 0 transfer 1; 1 channels 8 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "real/uastc-zstd.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 0 Zstd model 166 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 8x8");
+    o.put(name: "real/volume.ktx2", want: "4x4x2 layers 0 faces 1 levels 1 vkFormat 9 None model 1 primaries 1 transfer 1; 1 channels 8 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "real/yuv422.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 1000156000 None model 2 primaries 0 transfer 1; 3 channels 8 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "real/zlib.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 43 Zlib model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 8x8");
+    o.put(name: "real/zstd.ktx2", want: "8x8x0 layers 0 faces 1 levels 1 vkFormat 43 Zstd model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 8x8");
+
+    // The identifier, and a file shorter than its header or its level index.
+    o.put(name: "crafted/ktx1.ktx2", want: "refused Unsupported at 5");
+    o.put(name: "crafted/identifier-first-byte.ktx2", want: "refused Signature at 0");
+    o.put(name: "crafted/identifier-last-byte.ktx2", want: "refused Signature at 11");
+    o.put(name: "crafted/cut-in-identifier.ktx2", want: "refused Truncated at 7");
+    o.put(name: "crafted/cut-in-header.ktx2", want: "refused Truncated at 79");
+    o.put(name: "crafted/header-alone.ktx2", want: "refused Truncated at 80");
+    o.put(name: "crafted/cut-in-level-index.ktx2", want: "refused Truncated at 100");
+    o.put(name: "crafted/wrong-identifier-short.ktx2", want: "refused Signature at 3");
+
+    // ktxCheckHeader2_: the format, the size, the faces, the supercompression and the levels.
+    o.put(name: "crafted/format-prohibited.ktx2", want: "refused Header at 12");
+    o.put(name: "crafted/format-prohibited-extension.ktx2", want: "refused Header at 12");
+    o.put(name: "crafted/format-unknown.ktx2", want: "refused Unsupported at 12");
+    o.put(name: "crafted/format-unknown-extension.ktx2", want: "refused Unsupported at 12");
+    o.put(name: "crafted/format-last-standard.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 184 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/format-extension.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 1000066000 None model 1 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x4");
+    o.put(name: "crafted/basislz-with-format.ktx2", want: "refused Header at 12");
+    o.put(name: "crafted/uastc-hdr-intermediate-with-format.ktx2", want: "refused Header at 12");
+    o.put(name: "crafted/width-0.ktx2", want: "refused Header at 20");
+    o.put(name: "crafted/depth-without-height.ktx2", want: "refused Header at 24");
+    o.put(name: "crafted/array-of-volumes.ktx2", want: "refused Unsupported at 32");
+    o.put(name: "crafted/cube-of-lines.ktx2", want: "refused Header at 36");
+    o.put(name: "crafted/cube-of-volumes.ktx2", want: "refused Header at 36");
+    o.put(name: "crafted/cube-not-square.ktx2", want: "refused Header at 36");
+    o.put(name: "crafted/faces-2.ktx2", want: "refused Header at 36");
+    o.put(name: "crafted/faces-0.ktx2", want: "refused Header at 36");
+    o.put(name: "crafted/supercompression-5.ktx2", want: "refused Unsupported at 44");
+    o.put(name: "crafted/levels-33.ktx2", want: "refused Header at 40");
+    o.put(name: "crafted/levels-past-the-chain.ktx2", want: "refused Header at 40");
+    o.put(name: "crafted/levels-whole-chain.ktx2", want: "4x4x0 layers 0 faces 1 levels 3 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/levels-0.ktx2", want: "4x4x0 layers 0 faces 1 levels 0 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/line.ktx2", want: "4x0x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x1");
+    o.put(name: "crafted/volume.ktx2", want: "4x4x4 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/cube.ktx2", want: "4x4x0 layers 0 faces 6 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/array.ktx2", want: "4x4x0 layers 3 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/type-size-0.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+
+    // The regions the index names, each within the file (at its end, 272 bytes), then the levels' order.
+    o.put(name: "crafted/dfd-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/kvd-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/sgd-offset-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/sgd-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/level-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/level-offset-past-the-end.ktx2", want: "refused Truncated at 272");
+    o.put(name: "crafted/level-to-the-end.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/level-lengths-differ.ktx2", want: "refused Header at 96");
+    o.put(name: "crafted/level-lengths-differ-zstd.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 Zstd model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/levels-largest-first-touching.ktx2", want: "refused Header at 80");
+    o.put(name: "crafted/levels-largest-first-apart.ktx2", want: "refused Header at 80");
+    o.put(name: "crafted/level-past-level-0.ktx2", want: "refused Header at 104");
+    o.put(name: "crafted/levels-apart.ktx2", want: "4x4x0 layers 0 faces 1 levels 2 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+
+    // The DFD, at 104 with its basic block at 108 and its samples from 132: where it is, its blocks, then its samples.
+    o.put(name: "crafted/dfd-offset-0.ktx2", want: "refused Header at 48");
+    o.put(name: "crafted/dfd-length-12.ktx2", want: "refused Header at 52");
+    o.put(name: "crafted/dfd-offset-says-later.ktx2", want: "refused Header at 48");
+    o.put(name: "crafted/dfd-after-a-gap.ktx2", want: "refused Header at 48");
+    o.put(name: "crafted/dfd-total-not-its-length.ktx2", want: "refused Header at 104");
+    o.put(name: "crafted/dfd-vendor-1.ktx2", want: "refused Header at 108");
+    o.put(name: "crafted/dfd-type-1.ktx2", want: "refused Header at 108");
+    o.put(name: "crafted/dfd-blocks-leave-4.ktx2", want: "refused Header at 196");
+    o.put(name: "crafted/dfd-second-block-size-0.ktx2", want: "refused Header at 202");
+    o.put(name: "crafted/dfd-block-past-the-dfd.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/dfd-second-block.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/dfd-second-block-size-25.ktx2", want: "refused Header at 202");
+    o.put(name: "crafted/dfd-version-1.ktx2", want: "refused Header at 112");
+    o.put(name: "crafted/dfd-total-24.ktx2", want: "refused Header at 104");
+    o.put(name: "crafted/dfd-without-a-sample.ktx2", want: "refused Header at 104");
+    o.put(name: "crafted/dfd-block-20-compressed.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/dfd-block-20-uncompressed.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/dfd-block-28-uncompressed.ktx2", want: "refused Unsupported at 114");
+    o.put(name: "crafted/dfd-block-28-compressed.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/dfd-planes-rebuilt.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/dfd-planes-rebuilt-past-255.ktx2", want: "refused Header at 124");
+    o.put(name: "crafted/depth-three-samples.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/stencil-first.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 None model 1 primaries 0 transfer 1; 3 channels 8 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "crafted/e5b9g9r9-upper-changed.ktx2", want: "refused Unsupported at 148");
+    o.put(name: "crafted/e5b9g9r9-primaries-0.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 123 None model 1 primaries 0 transfer 1; 3 channels 14 bits Unspecified Linear frames 1 4x4");
+    o.put(name: "crafted/planes-1-set.ktx2", want: "refused Unsupported at 124");
+    o.put(name: "crafted/planes-4-set.ktx2", want: "refused Unsupported at 128");
+    o.put(name: "crafted/sample-position-set.ktx2", want: "refused Unsupported at 152");
+    o.put(name: "crafted/yuv-channel-3.ktx2", want: "refused Unsupported at 148");
+    o.put(name: "crafted/signed-alpha-alone.ktx2", want: "refused Unsupported at 132");
+    o.put(name: "crafted/float-blue-alone.ktx2", want: "refused Unsupported at 132");
+    o.put(name: "crafted/channel-7.ktx2", want: "refused Unsupported at 148");
+    o.put(name: "crafted/red-twice-apart.ktx2", want: "refused Unsupported at 164");
+    o.put(name: "crafted/red-16-big-endian.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 None model 1 primaries 1 transfer 1; 1 channels 16 bits Bt709 Linear frames 1 4x4");
+    o.put(name: "crafted/red-16-gap.ktx2", want: "refused Unsupported at 148");
+    o.put(name: "crafted/endianness-mixed.ktx2", want: "refused Unsupported at 180");
+    o.put(name: "crafted/packed-red-split.ktx2", want: "refused Unsupported at 148");
+    o.put(name: "crafted/yuv-third-y.ktx2", want: "refused Unsupported at 196");
+    o.put(name: "crafted/model-lab.ktx2", want: "refused Unsupported at 116");
+    o.put(name: "crafted/model-unspecified.ktx2", want: "refused Unsupported at 116");
+    o.put(name: "crafted/transfer-20.ktx2", want: "refused Header at 118");
+    o.put(name: "crafted/transfer-19.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 37 None model 1 primaries 1 transfer 19; 4 channels 8 bits alpha Bt709 Hlg frames 1 4x4");
+    o.put(name: "crafted/srgb-format-linear.ktx2", want: "refused Header at 118");
+    o.put(name: "crafted/unorm-format-srgb.ktx2", want: "refused Header at 118");
+    o.put(name: "crafted/undefined-format-srgb.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/display-p3.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 10 transfer 2; 4 channels 8 bits alpha DisplayP3 Srgb frames 1 4x4");
+    o.put(name: "crafted/bt2020-pq.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 97 None model 1 primaries 4 transfer 10; 4 channels 16 bits alpha Bt2020 Pq frames 1 4x4");
+    o.put(name: "crafted/bt601-primaries.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 2 transfer 2; 4 channels 8 bits alpha Unspecified Srgb frames 1 4x4");
+    o.put(name: "crafted/premultiplied.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2 premultiplied; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/basislz-uastc.ktx2", want: "refused Header at 116");
+    o.put(name: "crafted/uastc-hdr-intermediate-uastc.ktx2", want: "refused Header at 116");
+    o.put(name: "crafted/compressed-without-a-sample.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/etc1s-three-samples.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/uastc-two-samples.ktx2", want: "refused Header at 114");
+    o.put(name: "crafted/uastc-block-8.ktx2", want: "refused Header at 120");
+    o.put(name: "crafted/etc1s.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 BasisLZ model 163 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/uastc.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 None model 166 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/uastc-rrr.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 0 None model 166 primaries 1 transfer 2; 3 channels 8 bits Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/bc7-8-bytes.ktx2", want: "refused Header at 124");
+    o.put(name: "crafted/bc7-planes-rebuilt.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 145 None model 134 primaries 1 transfer 1; 4 channels 8 bits alpha Bt709 Linear frames 1 4x4");
+
+    // Key/value data, from 196: its entries, then KTXorientation and KTXanimData.
+    o.put(name: "crafted/kvd-offset-wrong.ktx2", want: "refused Header at 56");
+    o.put(name: "crafted/kvd-offset-without-length.ktx2", want: "refused Header at 56");
+    o.put(name: "crafted/kvd-5-bytes-left.ktx2", want: "refused Header at 216");
+    o.put(name: "crafted/kvd-6-bytes-left.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/kvd-entry-past-the-data.ktx2", want: "refused Header at 196");
+    o.put(name: "crafted/kvd-key-without-nul.ktx2", want: "refused Header at 200");
+    o.put(name: "crafted/kvd-key-with-bom.ktx2", want: "refused Header at 200");
+    o.put(name: "crafted/kvd-key-empty.ktx2", want: "refused Header at 200");
+    o.put(name: "crafted/kvd-value-empty.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/kvd-last-unpadded.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/orientation.ktx2", want: "4x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4");
+    o.put(name: "crafted/orientation-short.ktx2", want: "refused Header at 196");
+    o.put(name: "crafted/orientation-line.ktx2", want: "4x0x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x1");
+    o.put(name: "crafted/animation.ktx2", want: "4x4x0 layers 3 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2 animation 1/30 loops 2; 4 channels 8 bits alpha Bt709 Srgb frames 3 4x4");
+    o.put(name: "crafted/animation-not-an-array.ktx2", want: "refused Header at 196");
+    o.put(name: "crafted/animation-8-bytes.ktx2", want: "refused Header at 196");
+    o.put(name: "crafted/animation-twice-short-first.ktx2", want: "refused Header at 220");
+    o.put(name: "crafted/animation-twice-short-last.ktx2", want: "refused Header at 224");
+    o.put(name: "crafted/animation-9-times-long-first.ktx2", want: "refused Header at 224");
+    o.put(name: "crafted/animation-10-times-long-first.ktx2", want: "refused Header at 224");
+    o.put(name: "crafted/animation-11-times-long-first.ktx2", want: "refused Header at 224");
+    o.put(name: "crafted/animation-12-times-long-first.ktx2", want: "refused Header at 224");
+    o.put(name: "crafted/animation-13-times-long-first.ktx2", want: "refused Header at 224");
+
+    // Supercompression global data.
+    o.put(name: "crafted/sgd-without-supercompression.ktx2", want: "refused Header at 72");
+    o.put(name: "crafted/sgd-with-zstd.ktx2", want: "refused Header at 72");
+    o.put(name: "crafted/sgd-offset-without-length.ktx2", want: "refused Header at 64");
+    o.put(name: "crafted/basislz-without-sgd.ktx2", want: "refused Header at 72");
+
+    // A size of 2^31: read where the target's isize holds it, and past a 32-bit target's, at its field.
+    bool wide = holds31();
+    o.put(name: "crafted/width-2-31.ktx2", want: wide ? "2147483648x4x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 2147483648x4" : "refused Limit at 20");
+    o.put(name: "crafted/height-2-31.ktx2", want: wide ? "4x2147483648x0 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x2147483648" : "refused Limit at 24");
+    o.put(name: "crafted/depth-2-31.ktx2", want: wide ? "4x4x2147483648 layers 0 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4" : "refused Limit at 28");
+    o.put(name: "crafted/layers-2-31.ktx2", want: wide ? "4x4x0 layers 2147483648 faces 1 levels 1 vkFormat 43 None model 1 primaries 1 transfer 2; 4 channels 8 bits alpha Bt709 Srgb frames 1 4x4" : "refused Limit at 32");
+}
+
+// Each fixture's own answer, and every fixture libktx answered for has one.
+fn void ownAnswers(ref Run run, const ref Ktx2Table t) {
+    Own o = Own.make();
+    fillOwn(o: ref o);
+    for (isize i = 0; i < o.count(); i = i + 1) {
+        string name = o.nameAt(at: i);
+        string want = o.wantAt(at: i);
+        DynamicArray<uint8> file = fixture(name: name);
+        string got = answerOf(file: file);
+        expect(run: ref run, name: name, held: file.length() > 0 && got == want, why: got);
+    }
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        expect(run: ref run, name: "${name} has the read's own answer", held: o.has(name: name), why: "none written");
+    }
+}
+
+// The places the read is stricter than libktx, each with its reason (AGENTS.image.md § Decided, 6, 2026-12-21).
+fn bool stricter(const ref string name) {
+    // S1: the DFD where the specification puts it, straight after the level index. libktx reads the DFD from there
+    // whatever its offset says, so it reads a file whose offset names other bytes.
+    if (name == "crafted/dfd-offset-says-later.ktx2") { return true; }
+    // S2: every level within the levels' own span, from the smallest's offset to level 0's end. libktx's check wraps
+    // around below the smallest's offset, so it reads levels largest first with a gap between them, and refuses them
+    // touching.
+    if (name == "crafted/levels-largest-first-apart.ktx2") { return true; }
+    // S3: a descriptor block's size a multiple of 4, as the specification requires. libktx's walk subtracts a block's
+    // size and steps by that size's whole words, so for any other it reads the next block's size from inside a block.
+    if (name == "crafted/dfd-second-block-size-25.ktx2") { return true; }
+    // S4: a basic block of fewer than 24 bytes refused before its samples are counted. libktx's count of them wraps
+    // around, and interpretDFD reads past the DFD for one with an uncompressed model, so its answer is whatever lies
+    // there.
+    if (name == "crafted/dfd-block-20-uncompressed.ktx2") { return true; }
+    // S5: a key the read reads given once, as the specification requires. Which of a duplicated key's entries libktx
+    // finds depends on its hash table's state: the first of ten, the last of nine or eleven.
+    if (name == "crafted/animation-twice-short-first.ktx2") { return true; }
+    if (name == "crafted/animation-10-times-long-first.ktx2") { return true; }
+    return false;
+}
+
+// Every fixture held to libktx's answer: the same facts, or a refusal of the same kind; the listed ones refused where
+// libktx reads them, or refused as another kind, and each listed one there to differ; and a size of 2^31 on a target
+// whose isize cannot hold it refused as Limit.
+fn void libktxAnswers(ref Run run, const ref Ktx2Table t) {
+    isize listed = 0;
+    isize past = 0;
+    bool wide = holds31();
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        string answer = t.answerAt(at: i);
+        DynamicArray<uint8> file = fixture(name: name);
+        string mine = answerOf(file: file);
+        if (t.crashedAt(at: i)) { run.fail(name: name, why: "libktx crashed on it, status ${answer}"); continue; }
+        bool same = agrees(file: file, libktxReads: t.readAt(at: i), libktxAnswer: answer);
+        if (stricter(name: name)) {
+            listed = listed + 1;
+            expect(run: ref run, name: "${name}, where the read is stricter than libktx", held: !same && mine.startsWith(prefix: "refused Header"),
+                   why: "libktx: ${answer}; the read: ${mine}");
+        } else if (past31(name: name) && !wide) {
+            past = past + 1;
+            expect(run: ref run, name: "${name}, past this target's isize", held: !same && mine.startsWith(prefix: "refused Limit"),
+                   why: "libktx: ${answer}; the read: ${mine}");
+        } else {
+            if (past31(name: name)) { past = past + 1; }
+            expect(run: ref run, name: "${name} as libktx", held: file.length() > 0 && same, why: "libktx: ${answer}; the read: ${mine}");
+        }
+    }
+    expect(run: ref run, name: "each place the read is stricter than libktx is among the fixtures", held: listed == 6,
+           why: "${listed} of 6");
+    expect(run: ref run, name: "each size of 2^31 is among the fixtures", held: past == 4, why: "${past} of 4");
+}
+
+// Every vkFormat libktx's lists name, and the values about them, put in a file whose DFD says sRGB and one whose says
+// linear, held to libktx's answer: so each of its lists, prohibited, valid, sRGB and with an sRGB variant, is the read's.
+fn void formats(ref Run run, const ref Ktx2Table t) {
+    DynamicArray<uint8> srgbBase = fixture(name: "real/rgba8-srgb.ktx2");
+    DynamicArray<uint8> linearBase = fixture(name: "real/mips.ktx2");
+    isize wrong = 0;
+    string firstWrong = "";
+    for (isize i = 0; i < t.formatCount(); i = i + 1) {
+        string which = t.formatBaseAt(at: i);
+        uint32 vk = t.formatValueAt(at: i);
+        string answer = t.formatAnswerAt(at: i);
+        DynamicArray<uint8> file = which == "srgb" ? copy srgbBase : copy linearBase;
+        for (isize b = 0; b < 4; b = b + 1) { file[12 + b] = truncate<uint8>(vk >> (8 * cast<uint32>(b))); }
+        bool reads = answer == "read";
+        Result<Ktx2Header, ImageError> r = readKtx2Header(bytes: file.view());
+        // a file libktx reads must be read, whatever its facts (each fact is held above); one it refuses, refused as one kind
+        bool same = reads ? r.isOk() : agrees(file: file, libktxReads: false, libktxAnswer: answer);
+        if (same) { continue; }
+        if (wrong == 0) {
+            string mine = answerOf(file: file);
+            firstWrong = "${which} with vkFormat ${vk}: libktx ${answer}, the read ${mine}";
+        }
+        wrong = wrong + 1;
+    }
+    isize rows = t.formatCount();
+    expect(run: ref run, name: "every vkFormat as libktx reads it, on an sRGB file and a linear one", held: rows == 612 && wrong == 0,
+           why: "${wrong} of ${rows} differ; the first, ${firstWrong}");
+}
+
+// An info's facts in one line, through the header read every format shares.
+fn string infoOf(const ref DynamicArray<uint8> w) {
+    Result<ImageInfo, ImageError> r = readHeader(bytes: w.view(), options: DecodeOptions.defaults());
+    return match (r) {
+        case Ok(value: i): {
+            string n = i.format().name();
+            string mime = i.format().mimeType();
+            bool ktx2 = i.format() == ImageFormat::Ktx2;
+            isize wd = i.width(); isize h = i.height(); isize c = i.channels(); isize b = i.bitDepth();
+            bool a = i.hasAlpha(); bool sq = i.squarePixels(); isize f = i.frames();
+            string pn = primariesName(p: i.colorSpace().primaries);
+            string tn = transferName(t: i.colorSpace().transfer);
+            := "${n} ${mime} ${ktx2} ${wd}x${h} channels ${c} bits ${b} alpha ${a} ${pn} ${tn} square ${sq} frames ${f}";
+        }
+        case Err(error: e): {
+            string k = kindName(k: e.kind());
+            int64 at = e.at();
+            := "refused ${k} at ${at}";
+        }
+    };
+}
+
+fn void infoIs(ref Run run, const ref string name, const ref string want) {
+    DynamicArray<uint8> file = fixture(name: name);
+    string got = infoOf(w: file);
+    expect(run: ref run, name: "${name} read as any format", held: got == want, why: got);
+}
+
+fn void asAny(ref Run run) {
+    infoIs(run: ref run, name: "real/rgba8-srgb.ktx2",
+           want: "KTX2 image/ktx2 true 8x8 channels 4 bits 8 alpha true Bt709 Srgb square true frames 1");
+    infoIs(run: ref run, name: "real/etc1s-rgb.ktx2",
+           want: "KTX2 image/ktx2 true 8x8 channels 3 bits 8 alpha false Bt709 Srgb square true frames 1");
+    infoIs(run: ref run, name: "real/line.ktx2",
+           want: "KTX2 image/ktx2 true 4x1 channels 4 bits 8 alpha true Bt709 Linear square true frames 1");
+    infoIs(run: ref run, name: "crafted/animation.ktx2",
+           want: "KTX2 image/ktx2 true 4x4 channels 4 bits 8 alpha true Bt709 Srgb square true frames 3");
+    infoIs(run: ref run, name: "crafted/width-0.ktx2", want: "refused Header at 20");
+    infoIs(run: ref run, name: "crafted/ktx1.ktx2", want: "refused Unsupported at 5");
+    infoIs(run: ref run, name: "crafted/cut-in-identifier.ktx2", want: "refused Truncated at 7");
+    infoIs(run: ref run, name: "crafted/identifier-last-byte.ktx2", want: "refused Signature at 11");
+}
+
+// Every bit of a file flipped, and every length it could be cut to, read or refused without a trap.
+fn void flipsAndCutsOf(ref Run run, const ref string name) {
+    DynamicArray<uint8> w = fixture(name: name);
+    isize n = w.length();
+    isize read = 0;
+    isize refusedCount = 0;
+    for (isize at = 0; at < n; at = at + 1) {
+        for (int32 bit = 0; bit < 8; bit = bit + 1) {
+            uint8 mask = truncate<uint8>(1 << bit);
+            w[at] = w[at] ^ mask;
+            Result<Ktx2Header, ImageError> r = readKtx2Header(bytes: w.view());
+            if (r.isOk()) { read = read + 1; } else { refusedCount = refusedCount + 1; }
+            w[at] = w[at] ^ mask;
+        }
+    }
+    for (isize length = 0; length <= n; length = length + 1) {
+        DynamicArray<uint8> part = DynamicArray.empty();
+        for (isize i = 0; i < length; i = i + 1) { part.add(item: w[i]); }
+        Result<Ktx2Header, ImageError> r = readKtx2Header(bytes: part.view());
+        if (r.isOk()) { read = read + 1; } else { refusedCount = refusedCount + 1; }
+    }
+    isize want = n * 8 + n + 1;
+    expect(run: ref run, name: "every flip and cut of ${name} is read or refused", held: n > 0 && read + refusedCount == want && read > 0 && refusedCount > 0,
+           why: "${read} read and ${refusedCount} refused of ${want}");
+}
+
+fn void flipsAndCuts(ref Run run) {
+    flipsAndCutsOf(run: ref run, name: "real/rgba8-srgb.ktx2");
+    flipsAndCutsOf(run: ref run, name: "real/etc1s-rgba.ktx2");
+    flipsAndCutsOf(run: ref run, name: "real/mips.ktx2");
+    flipsAndCutsOf(run: ref run, name: "real/uastc-zstd.ktx2");
+    flipsAndCutsOf(run: ref run, name: "crafted/animation.ktx2");
+}
+
+fn void ktx2HeaderCases(ref Run run) {
+    Ktx2Table t = Ktx2Table.make();
+    fillKtx2Expected(t: ref t);
+    isize rows = t.count();
+    expect(run: ref run, name: "libktx answered for every KTX2 fixture", held: rows == 170, why: "${rows} rows");
+    ownAnswers(run: ref run, t: t);
+    libktxAnswers(run: ref run, t: t);
+    formats(run: ref run, t: t);
+    asAny(run: ref run);
+    flipsAndCuts(run: ref run);
+}

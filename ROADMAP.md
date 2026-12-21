@@ -23,17 +23,12 @@ now". Every format is a module a program imports, so a page carries only the for
 
 ## NOW: PNG's fuzzing
 
-PNG is whole, decoded and encoded: [SPEC.md](SPEC.md) § PNG and § PNG encoding.
+PNG is whole, decoded and encoded: [SPEC.md](SPEC.md) § PNG and § PNG encoding. A header read is built for PNG, JPEG,
+WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
 
 | id | item | why |
 |---|---|---|
 | IMG-3 | **Coverage-guided fuzzing, a stopgap**: libFuzzer over the emitted C on Linux, until kama's KR-205 replaces it | [detail](ROADMAP_DETAIL.md#fuzz) |
-
-## NEXT: what `@kama/graphics`' glTF loader pulls now
-
-| id | item | why |
-|---|---|---|
-| IMG-14 | *Claimed: Linux box, 2026-12-20.* **A header read**: a format's facts from its first bytes, no pixels decoded: its format by signature, size, channels, and colour, pixel-aspect and animation flags; PNG, JPEG, WebP and KTX2, for `@kama/graphics`' glTF image rules (GFX-2) | [detail](ROADMAP_DETAIL.md#header) |
 
 ## LATER: the formats `@kama/graphics` pulls, in its order
 

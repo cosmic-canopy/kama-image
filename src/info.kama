@@ -12,13 +12,15 @@ export { ImageFormat, ImageInfo };
 type enum ImageFormat {
     Png,
     Jpeg,
-    WebP;
+    WebP,
+    Ktx2;
 
     public const fn string name() {
         return match (this) {
             case Png: "PNG";
             case Jpeg: "JPEG";
             case WebP: "WebP";
+            case Ktx2: "KTX2";
         };
     }
 
@@ -28,6 +30,7 @@ type enum ImageFormat {
             case Png: "image/png";
             case Jpeg: "image/jpeg";
             case WebP: "image/webp";
+            case Ktx2: "image/ktx2";
         };
     }
 }

@@ -1,7 +1,7 @@
 # @kama/image
 
 Image codecs for [kama](https://kama-lang.org), on every target kama builds for, the web included. **PNG decodes and
-encodes today, and a PNG's, a JPEG's or a WebP's header reads alone;** JPEG, KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest
+encodes today, and a PNG's, a JPEG's, a WebP's or a KTX2's header reads alone;** JPEG, KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest
 follow, in the order [ROADMAP.md](ROADMAP.md) gives. It names no engine and needs no GPU, so a tool, a server, a content
 pipeline and a renderer use it alike.
 
@@ -40,6 +40,7 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 | `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `ImageInfo` and `ImageFormat` |
 | `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported |
 | `image::jpeg` | `readHeader` and `JpegHeader`: a JPEG's facts to its frame header |
+| `image::ktx2` | `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
 | `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 | `image::webp` | `readHeader` and `WebPHeader`: a WebP's facts as libwebp's demuxer reads them, its frames among them |
 

@@ -23,9 +23,9 @@ image format). Its first users:
 ## Where things stand
 
 **Seeded on 2026-11-14 with `kama seed` on kama 0.9.947+gf919c10e; built on 0.9.949, kyoten's pin.** IMG-1, PNG
-decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-14, a header read, is under way in
-this package (PNG's, JPEG's and WebP's are built, with `image::header::readHeader`; KTX2's is next), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
-2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
+decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-14, a header read, is built for
+PNG, JPEG, WebP and KTX2, with `image::header::readHeader`, for `@kama/graphics`' glTF image rules (kyoten's rendering.md
+§ Decided, 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06).
 
@@ -276,7 +276,7 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
        `ktxTexture2_constructFromStreamAndHeader` (KTX-Software `7078dfd`, `lib/src/checkheader.c` and
        `lib/src/texture2.c`), Khronos' reference loader, which Godot 4 reads KTX through (`modules/ktx`, `1c20993`).
        PNG's read follows libpng, JPEG's libjpeg-turbo and WebP's libwebp's demuxer in the same way.
-     - **`KTX2Header` holds what the read checks:**
+     - **`Ktx2Header` holds what the read checks:**
        - `vkFormat`;
        - the size, with depth;
        - layers, faces and levels;
@@ -294,6 +294,51 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
        - Basis Universal's `ktx2_transcoder::init` (three.js' path for a Basis file), which refuses every format but
          Basis and ASTC;
        - only `ImageInfo`'s facts until IMG-5, which would leave the loader's `KHR_texture_basisu` rules waiting.
+     - **Settled while building it, under the owner's word above:**
+       - **It is held to libktx itself:** `tools/reference/ktx2.sh` builds `expected-ktx2.c` on libktx and records its
+         answer for 32 files `ktx create` wrote (`ktx2-real.sh`) and 138 crafted field by field (`craft-ktx2.mjs`),
+         each keeping or breaking one of libktx's rules; the read must give libktx's facts or a refusal of the kind
+         libktx's error names, but in the five places below. libktx's vkFormat lists are taken from its own compiled
+         functions, and the read is held to libktx on 306 `vkFormat`s, each its `vkformat_enum.h` names, each from 0
+         to 200 and ten others, each written into an sRGB file and a linear one: 612 answers, 353 read, 207 a data
+         error and 52 not supported.
+       - **Stricter than libktx in five places, each where libktx reads other bytes than the file names, or has no
+         single answer:**
+         - **S1, the DFD straight after the level index,** where the specification puts it: libktx reads the DFD from
+           there whatever its offset says, so it reads a file whose offset names other bytes;
+         - **S2, every level within the levels' span,** from the smallest level's offset to level 0's end: libktx's
+           check rebases by the smallest's offset with unsigned arithmetic, which wraps around, so it reads levels
+           largest first with a gap between them and refuses them touching;
+         - **S3, a descriptor block's size a multiple of 4,** as the specification requires: libktx's walk subtracts a
+           block's size but steps by its whole words, so for any other size it reads the next block's size from inside
+           a block;
+         - **S4, a basic block of at least 24 bytes before its samples are counted:** libktx's count of them wraps
+           around below 24, and `interpretDFD` then reads past the DFD for an uncompressed model, so its answer is
+           whatever lies there; every other path libktx takes refuses such a block as data error anyway;
+         - **S5, `KTXorientation` and `KTXanimData` each given once,** as the specification requires ("Keys must not
+           appear more than once"): libktx keeps every entry in a hash table, and which one it finds depends on the
+           table's state. Measured on crafted files: of two entries it finds the second, either way round; of 9 to 13 with
+           only the first valid, it finds the first of 10, and another of 9, 11, 12 or 13.
+       - **A KTX 1 file is `Unsupported` at byte 5,** where its identifier first differs: libktx reads KTX 1, and this
+         package does not. A file whose first bytes are not KTX2's is `Signature` at the first that differs, even one
+         shorter than the identifier, which libktx, reading 12 bytes first, calls cut short.
+       - **A width, height, depth or layer count past the target's `isize` is `Limit`,** at its field: KTX2's are 32-bit
+         unsigned, and `isize` is 32-bit on wasm32. Natively none is refused.
+       - **Its facts:**
+         - `Ktx2Header` gives the header's values as stored (a height of 0 for a 1D texture, levels 0 for generated
+           ones) and the DFD's model, primaries and transfer as their codes, the file's own numbers; `colorSpace()` and
+           `info()` are the typed view;
+         - colour: BT.709, BT.2020 and Display P3, and linear, sRGB, PQ and HLG, each where the DFD names it, as
+           three.js' `parseColorSpace` maps BT.709 and Display P3 with sRGB and linear and gives no colour space for
+           the rest; `ColorSpace` holds BT.2020, PQ and HLG, so they are kept;
+         - channels and bits: ETC1S and UASTC as glTF-Transform's `getChannels` counts them; an uncompressed format
+           by the channel ids its samples name, where `getChannels` counts samples, so E5B9G9R9's six samples are 3
+           channels and a 64-bit channel's two samples one, at most 4, its bits the widest channel's, a channel's
+           samples one after another adding up (E5B9G9R9's 14); a block format, which `getChannels` throws on, by its
+           model and the Khronos Data Format specification's channel ids (BC1A's channel 1, ETC2's and EAC's, ASTC's
+           RGB, UASTC's RGBA), at 16 bits for BC6H, a float ASTC and UASTC HDR and 11 for EAC;
+         - an animation's layers are its frames (the specification's § Animation Sequence), and the size is a level 0
+           image's, 1 high for a 1D texture where `KTX2ImageUtils.getSize` gives 0.
    - **Rejected:**
      - `ImageInfo` alone, which would grow every format's own facts as optional fields;
      - a header type for each format and no shared one, four types for a caller that wants a size;
