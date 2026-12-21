@@ -1,5 +1,6 @@
 // The gate's sweep (AGENTS.image.md § Decided, 2): every single-bit flip and every truncation of every fixture libpng
-// decodes (a crafted one up to 3 KB), each one decoded, and each truncation again with `partial`. A decode answers an image or an error and never ends the program, so a run that reaches its
+// decodes (a crafted one up to 3 KB), each one decoded, and each truncation again with `partial`. Each flip and each
+// truncation has its header read too, held to the decode as the one parse holds it (§ Decided, 6). A decode answers an image or an error and never ends the program, so a run that reaches its
 // last line found no trap. `imagetests --sweep` runs it alone, in debug and in release, since a release build wraps an
 // overflow that debug traps.
 //
@@ -8,9 +9,11 @@
 // filters, the palette, the colour chunks) never meets a broken file. A flip in a length or a CRC is left as it is.
 
 import {
-    core::println, std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::digest::crc32::Crc32,
+    core::println, std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    std::digest::crc32::Crc32,
     std::time::monotonicNow, std::time::Instant,
-    image::Image, image::ImageError, image::DecodeOptions, image::png::decode,
+    image::Image, image::ImageError, image::ImageErrorKind, image::DecodeOptions, image::png::decode,
+    image::png::readHeader, image::png::PngHeader,
     Run, Table,
 };
 
@@ -39,6 +42,26 @@ fn void fixCrc(ref DynamicArray<uint8> s, isize start) {
     uint32 v = c.finish();
     isize at = start + 8 + len;
     s[at] = truncate<uint8>(v >> 24); s[at + 1] = truncate<uint8>(v >> 16); s[at + 2] = truncate<uint8>(v >> 8); s[at + 3] = truncate<uint8>(v);
+}
+
+// A decode's refusal, or one at byte -2 where it decoded.
+fn ImageError refusalOf(const ref Result<Image, ImageError> r) {
+    return match (r) {
+        case Ok(value: _): ImageError.make(kind: ImageErrorKind::Samples, at: -2, chunk: 0);
+        case Err(error: e): e;
+    };
+}
+
+// "" when the header read of `bytes` agrees with its decode, refused as `de` unless `decoded` (AGENTS.image.md § Decided,
+// 6): refused the same, kind, byte and chunk, where the header read refuses it, and where only the decode refuses it, at
+// or past the first IDAT. Else how they differ.
+fn string disagreement(ConstView<uint8> bytes, const ref DecodeOptions options, bool decoded, const ref ImageError de) {
+    Result<PngHeader, ImageError> hr = readHeader(bytes: bytes, options: options);
+    return match (hr) {
+        case Ok(value: h): decoded || de.at() < 0 || de.at() >= h.dataOffset() ? "" : "its header read, where the decode refuses it before the data";
+        case Err(error: he): !decoded && he.kind() == de.kind() && he.at() == de.at() && he.chunk() == de.chunk() ? ""
+                             : "its header refused, where the decode does not refuse it so";
+    };
 }
 
 fn void sweep(ref Run run, const ref Table t) {
@@ -71,6 +94,8 @@ fn void sweep(ref Run run, const ref Table t) {
             walk = walk + 12 + cast<isize>(be32(b: file, at: walk));
         }
         DynamicArray<uint8> s = copy file;
+        int64 disagreed = 0;
+        string first = "";
         for (isize at = 0; at < n; at = at + 1) {
             isize owner = chunkAt(starts: starts, file: file, at: at);
             for (int32 bit = 0; bit < 8; bit = bit + 1) {
@@ -79,6 +104,11 @@ fn void sweep(ref Run run, const ref Table t) {
                 if (owner >= 0) { fixCrc(s: ref s, start: owner); }
                 Result<Image, ImageError> r = decode(bytes: s.view(), options: options);
                 if (r.isOk()) { decoded = decoded + 1; } else { refused = refused + 1; }
+                string why = disagreement(bytes: s.view(), options: options, decoded: r.isOk(), de: refusalOf(r: r));
+                if (!why.isEmpty()) {
+                    if (disagreed == 0) { first = "bit ${bit} of byte ${at} flipped: ${why}"; }
+                    disagreed = disagreed + 1;
+                }
                 s[at] = s[at] ^ mask;
                 if (owner >= 0) { fixCrc(s: ref s, start: owner); }
             }
@@ -86,13 +116,19 @@ fn void sweep(ref Run run, const ref Table t) {
         for (isize cut = 0; cut < n; cut = cut + 1) {
             Result<Image, ImageError> r = decode(bytes: file.slice(from: 0, count: cut), options: options);
             if (r.isOk()) { decoded = decoded + 1; } else { refused = refused + 1; }
+            string why = disagreement(bytes: file.slice(from: 0, count: cut), options: options, decoded: r.isOk(), de: refusalOf(r: r));
+            if (!why.isEmpty()) {
+                if (disagreed == 0) { first = "cut to ${cut} bytes: ${why}"; }
+                disagreed = disagreed + 1;
+            }
             // and as a viewer would ask for it, with partial
             Result<Image, ImageError> q = decode(bytes: file.slice(from: 0, count: cut), options: partial);
             if (q.isOk()) { decoded = decoded + 1; } else { refused = refused + 1; }
         }
         files = files + 1;
         bytes = bytes + cast<int64>(n);
-        run.pass();
+        if (disagreed == 0) { run.pass(); }
+        else { run.fail(name: "the sweep's header reads of ${name}", why: "${disagreed} disagree with the decode, first ${first}"); }
     }
     int64 ms = t0.elapsed().asMillis();
     println(s: "image sweep: ${files} files, ${bytes} bytes, ${decoded} decoded and ${refused} refused, in ${ms} ms");

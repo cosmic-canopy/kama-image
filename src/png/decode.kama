@@ -10,17 +10,13 @@
 // index only through `try cast`, so no file ends the program.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView, std::collections::View,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
     std::compress::zlib::ZlibReader, std::io::BufReader, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind,
-    std::digest::crc32::crc32, std::encoding::utf8::decode as decodeUtf8, std::encoding::utf8::Utf8Error,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::ColorSpace,
-    image::Primaries, image::Transfer, image::Chromaticities, image::RenderingIntent, image::Cicp, image::MasteringDisplay,
-    image::ContentLight, image::DecodeOptions,
-    image::png::detail::IHDR, image::png::detail::PLTE, image::png::detail::IDAT, image::png::detail::IEND,
-    image::png::detail::TRNS, image::png::detail::CICP, image::png::detail::ICCP, image::png::detail::SRGB,
-    image::png::detail::GAMA, image::png::detail::CHRM, image::png::detail::MDCV, image::png::detail::CLLI,
-    image::png::detail::EXIF, image::png::detail::be32, image::png::detail::be16, image::png::detail::paeth,
-    image::png::detail::Chunks, image::png::detail::iccValid, image::png::detail::spaceOf,
+    image::RenderingIntent, image::Cicp, image::DecodeOptions,
+    image::png::detail::IDAT, image::png::detail::paeth, image::png::detail::Chunks, image::png::detail::spaceOf,
+    image::png::detail::Header, image::png::detail::Scan, image::png::detail::take, image::png::detail::step as readChunk,
+    image::png::detail::scanHeader,
 };
 
 export { decode };
@@ -29,53 +25,12 @@ fn Result<Image, ImageError> refuse(ImageErrorKind kind, int64 at, uint32 chunk)
     return Result::Err(error: ImageError.make(kind: kind, at: at, chunk: chunk));
 }
 
-fn bool isLetter(uint8 c) { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
-
-// IHDR, read and checked.
-type value Header {
-    public int64 width = 0;
-    public int64 height = 0;
-    public int64 depth = 0;
-    public int64 colourType = 0;
-    public bool interlaced = false;
-
-    public ctor none() { }
-
-    public const fn int64 channels() {
-        if (this.colourType == 2) { return 3; }
-        if (this.colourType == 4) { return 2; }
-        if (this.colourType == 6) { return 4; }
-        return 1;
-    }
-    // The bytes one row of `w` pixels takes, before its filter byte.
-    public const fn int64 rowBytes(int64 w) { return (w * this.channels() * this.depth + 7) / 8; }
-    // The bytes a filter looks back by: one whole pixel, at least one byte.
-    public const fn int64 filterStep() {
-        int64 b = this.channels() * this.depth / 8;
-        return b < 1 ? 1 : b;
-    }
-}
-
-fn bool depthAllowed(int64 colourType, int64 depth) {
-    if (colourType == 0) { return depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16; }
-    if (colourType == 3) { return depth == 1 || depth == 2 || depth == 4 || depth == 8; }
-    if (colourType == 2 || colourType == 4 || colourType == 6) { return depth == 8 || depth == 16; }
-    return false;
-}
-
 // Adam7: each pass's first column and row, and its steps across and down. Pass 7 of 7 is the plain image's (0, 0, 1, 1).
 fn int64 passX(int64 p) { InlineArray<int64>#(8) v = [0, 4, 0, 2, 0, 1, 0, 0]; return v[cast<isize>(p)]; }
 fn int64 passY(int64 p) { InlineArray<int64>#(8) v = [0, 0, 4, 0, 2, 0, 1, 0]; return v[cast<isize>(p)]; }
 fn int64 passDx(int64 p) { InlineArray<int64>#(8) v = [8, 8, 4, 4, 2, 2, 1, 1]; return v[cast<isize>(p)]; }
 fn int64 passDy(int64 p) { InlineArray<int64>#(8) v = [8, 8, 8, 4, 4, 2, 2, 1]; return v[cast<isize>(p)]; }
 fn int64 passCount(int64 full, int64 start, int64 step) { return full > start ? (full - start + step - 1) / step : 0; }
-
-// Takes `amount` from what a decode may still allocate; false when there is not that much left.
-fn bool take(ref int64 left, int64 amount) {
-    if (amount < 0 || amount > left) { return false; }
-    left = left - amount;
-    return true;
-}
 
 // The bytes of every row of every pass, filter bytes included: what the image data must inflate to exactly. -1 when it
 // would pass `left`, which it then takes from.
@@ -135,38 +90,6 @@ fn int32 scaleGrey(int32 v, int64 depth) {
     if (depth == 2) { return v * 85; }
     if (depth == 4) { return v * 17; }
     return v;
-}
-
-// An iCCP chunk's data: its profile inflated, at most `most` bytes, and checked, with its name in `name`; empty when the
-// chunk is dropped, and `tooLarge` set when the profile would pass `most`.
-fn DynamicArray<uint8> iccOf(ConstView<uint8> data, int64 colourType, int64 most, ref string name, ref bool tooLarge) {
-    isize n = data.length();
-    isize k = 0;
-    while (k < n && k < 80 && data[k] != 0) { k = k + 1; }
-    if (k < 1 || k > 79 || k + 2 > n || data[k + 1] != 0) { return DynamicArray.empty(); }
-    DynamicArray<uint8> packed = DynamicArray.empty();
-    packed.addAll(items: data.slice(from: k + 2, count: n - k - 2));
-    ZlibReader<SliceReader> z = ZlibReader.make(source: BufReader.make(inner: SliceReader.fromBytes(bytes: give packed)), limit: cast<uint64>(most));
-    DynamicArray<uint8> profile = DynamicArray.empty();
-    FixedArray<uint8> buf = FixedArray.make(size: 4096);
-    while (true) {
-        Result<isize, IoError> r = z.read(into: buf.viewMut());
-        isize m = match (r) { case Ok(value: v): v; case Err(error: e): { tooLarge = e.kind() == IoErrorKind::LimitExceeded; := -1; } };
-        if (m < 0) { return DynamicArray.empty(); }
-        if (m == 0) { break; }
-        profile.addAll(items: buf.view().slice(from: 0, count: m));
-    }
-    if (!iccValid(b: profile.view(), colourType: colourType)) { return DynamicArray.empty(); }
-    // Latin-1, as PNG's keywords are, to UTF-8
-    DynamicArray<uint8> utf8 = DynamicArray.empty();
-    for (isize i = 0; i < k; i = i + 1) {
-        uint8 c = data[i];
-        if (c < 0x80) { utf8.add(item: c); }
-        else { utf8.add(item: 0xC0 | (c >> 6)); utf8.add(item: 0x80 | (c & 0x3F)); }
-    }
-    Result<string, Utf8Error> text = decodeUtf8(bytes: utf8.view());
-    name = match (give text) { case Ok(value: t): give t; case Err(error: e): ""; };
-    return give profile;
 }
 
 // Reconstructs the image from its inflated rows into `out8` or `out16`: -1 when it decodes, else the byte of `raw` it
@@ -258,210 +181,28 @@ fn int64 reconstruct(ref FixedArray<uint8> raw, const ref Header h, const ref Ch
 }
 
 fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
-    isize n = bytes.length();
-    InlineArray<uint8>#(8) sig = [137, 80, 78, 71, 13, 10, 26, 10];
-    for (isize i = 0; i < 8; i = i + 1) {
-        if (i >= n) { return refuse(kind: ImageErrorKind::Truncated, at: cast<int64>(n), chunk: 0); }
-        if (bytes[i] != sig[i]) { return refuse(kind: ImageErrorKind::Signature, at: cast<int64>(i), chunk: 0); }
-    }
-
-    int64 left = options.limits.maxBytes;
-    Header h = Header.none();
-    Chunks c = Chunks.none();
-    bool seenHeader = false;
-    bool dataStarted = false;
-    bool dataEnded = false;
-    bool seenTrns = false;
-    bool seenCicp = false;
-    bool seenIcc = false;
-    bool seenSrgb = false;
-    bool seenGama = false;
-    bool seenChrm = false;
-    bool seenMdcv = false;
-    bool seenClli = false;
-    bool seenExif = false;
+    Scan s = Scan.starting(left: options.limits.maxBytes);
+    FixedArray<uint8> palette = FixedArray.make(size: 768);
+    FixedArray<uint8> alphas = FixedArray.make(size: 256);
     DynamicArray<uint8> icc = DynamicArray.empty();
     string iccName = "";
     DynamicArray<uint8> exif = DynamicArray.empty();
-    int64 ancillary = 0;
-    FixedArray<uint8> palette = FixedArray.make(size: 768);
-    FixedArray<uint8> alphas = FixedArray.make(size: 256);
     DynamicArray<uint8> data = DynamicArray.empty();
-    isize at = 8;
-    bool truncated = false;
-    while (true) {
-        // The file ends inside this chunk: refused, unless `partial` asks for what came before and the image data has
-        // begun, or begins here, when the data this chunk holds is kept, its CRC unchecked.
-        bool whole = n - at >= 12 && cast<int64>(be32(b: bytes, at: at)) <= cast<int64>(n - at) - 12;
-        if (!whole) {
-            bool dataHere = n - at >= 8 && be32(b: bytes, at: at + 4) == IDAT && seenHeader && !dataEnded
-                && (h.colourType != 3 || c.hasPalette);
-            if (options.partial && (dataStarted || dataHere)) {
-                if (dataHere) {
-                    isize present = n - at - 8;
-                    if (cast<int64>(present) > cast<int64>(be32(b: bytes, at: at))) { present = cast<isize>(be32(b: bytes, at: at)); }
-                    if (!take(left: ref left, amount: cast<int64>(present))) { return refuse(kind: ImageErrorKind::Limit, at: cast<int64>(at), chunk: IDAT); }
-                    if (!dataStarted) { c.firstData = cast<int64>(at); }
-                    dataStarted = true;
-                    data.addAll(items: bytes.slice(from: at + 8, count: present));
-                }
-                truncated = true;
-                break;
-            }
-            uint32 cut = n - at >= 8 ? be32(b: bytes, at: at + 4) : 0ui32;
-            return refuse(kind: ImageErrorKind::Truncated, at: cast<int64>(n), chunk: cut);
-        }
-        uint32 len32 = be32(b: bytes, at: at);
-        uint32 kind = be32(b: bytes, at: at + 4);
-        int64 start = cast<int64>(at);
-        for (isize i = 4; i < 8; i = i + 1) {
-            if (!isLetter(c: bytes[at + i])) { return refuse(kind: ImageErrorKind::ChunkType, at: start + 4, chunk: 0); }
-        }
-        isize len = cast<isize>(len32);
-        bool critical = (bytes[at + 4] & 0x20) == 0;
-        bool crcGood = crc32(bytes: bytes.slice(from: at + 4, count: len + 4)) == be32(b: bytes, at: at + 8 + len);
-        isize d = at + 8;
-        if (!seenHeader && kind != IHDR) { return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind); }
-        if (kind != IDAT && dataStarted) { dataEnded = true; }
-        if (critical && !crcGood) { return refuse(kind: ImageErrorKind::ChunkCrc, at: cast<int64>(at + 8 + len), chunk: kind); }
-        if (kind != IDAT && cast<int64>(len) > options.limits.maxChunkBytes) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-
-        if (kind == IHDR) {
-            if (seenHeader) { return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind); }
-            if (len != 13) { return refuse(kind: ImageErrorKind::Header, at: start, chunk: kind); }
-            seenHeader = true;
-            h.width = cast<int64>(be32(b: bytes, at: d));
-            h.height = cast<int64>(be32(b: bytes, at: d + 4));
-            h.depth = cast<int64>(bytes[d + 8]);
-            h.colourType = cast<int64>(bytes[d + 9]);
-            if (h.width < 1 || h.width > 0x7fffffff || h.height < 1 || h.height > 0x7fffffff
-                || !depthAllowed(colourType: h.colourType, depth: h.depth)) {
-                return refuse(kind: ImageErrorKind::Header, at: start, chunk: kind);
-            }
-            if (bytes[d + 10] != 0 || bytes[d + 11] != 0 || bytes[d + 12] > 1) { return refuse(kind: ImageErrorKind::Header, at: start, chunk: kind); }
-            h.interlaced = bytes[d + 12] == 1;
-            // the samples: width × height × 4 channels, at 1 or 2 bytes each
-            int64 sampleBytes = h.depth == 16 ? 8 : 4;
-            if (h.width > left / h.height || h.width * h.height > left / sampleBytes) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-            if (!take(left: ref left, amount: h.width * h.height * sampleBytes)) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-        } else if (kind == PLTE) {
-            if (h.colourType == 0 || h.colourType == 4 || c.hasPalette || dataStarted) {
-                return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind);
-            }
-            isize entries = len / 3;
-            int64 most = h.colourType == 3 ? (1i64 << h.depth) : 256;
-            if (len % 3 != 0 || entries < 1 || entries > 256 || cast<int64>(entries) > most) {
-                return refuse(kind: ImageErrorKind::Palette, at: start, chunk: kind);
-            }
-            for (isize i = 0; i < len; i = i + 1) { palette[i] = bytes[d + i]; }
-            c.hasPalette = true;
-            c.paletteEntries = h.colourType == 3 ? entries : 0;
-        } else if (kind == IDAT) {
-            if (dataEnded) { return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind); }
-            if (h.colourType == 3 && !c.hasPalette) { return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind); }
-            if (!take(left: ref left, amount: cast<int64>(len))) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-            if (!dataStarted) { c.firstData = start; }
-            dataStarted = true;
-            data.addAll(items: bytes.slice(from: d, count: len));
-        } else if (kind == IEND) {
-            if (!dataStarted) { return refuse(kind: ImageErrorKind::ChunkOrder, at: start, chunk: kind); }
-            break;
-        } else if (critical) {
-            return refuse(kind: ImageErrorKind::Unsupported, at: start, chunk: kind);
-        } else {
-            ancillary = ancillary + 1;
-            if (ancillary > options.limits.maxAncillaryChunks) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-            // An ancillary chunk that is broken, repeated or out of place is dropped, as libpng drops it. The colour chunks
-            // come before PLTE and IDAT; eXIf anywhere after IHDR, as libpng takes it.
-            bool early = !c.hasPalette && !dataStarted;
-            // Each counts as seen only once libpng would have taken it (pngrutil.c's png_handle_chunk), so a broken one
-            // leaves room for a good one after it.
-            if (crcGood && kind == CICP && !seenCicp) {
-                // Seen once in place and four bytes long, as libpng's handler counts it; kept only with matrix 0, which the
-                // PNG Third Edition requires (§ 11.3.2.6) and libpng's png_set_cICP checks.
-                if (early && len == 4) { seenCicp = true; }
-                if (early && len == 4 && bytes[d + 2] == 0) {
-                    c.hasCicp = true;
-                    c.cicpPrimaries = cast<int32>(bytes[d]);
-                    c.cicpTransfer = cast<int32>(bytes[d + 1]);
-                    c.cicpMatrix = cast<int32>(bytes[d + 2]);
-                    c.cicpRange = cast<int32>(bytes[d + 3]);
-                }
-            } else if (crcGood && kind == ICCP && !seenIcc) {
-                if (early) {
-                    // The inflated profile is held to maxChunkBytes, as every chunk is, and to what the decode may still
-                    // allocate: past either, the file is refused. A profile that is malformed is dropped.
-                    int64 most = left < options.limits.maxChunkBytes ? left : options.limits.maxChunkBytes;
-                    bool tooLarge = false;
-                    icc = iccOf(data: bytes.slice(from: d, count: len), colourType: h.colourType, most: most, name: ref iccName, tooLarge: ref tooLarge);
-                    if (tooLarge) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-                    if (icc.length() > 0 && take(left: ref left, amount: cast<int64>(icc.length()))) { c.hasIcc = true; seenIcc = true; }
-                    else { icc = DynamicArray.empty(); iccName = ""; }
-                }
-            } else if (crcGood && kind == SRGB && !seenSrgb) {
-                if (early && len == 1 && bytes[d] <= 3) { seenSrgb = true; c.hasSrgb = true; c.intent = cast<int32>(bytes[d]); }
-            } else if (crcGood && kind == GAMA && !seenGama) {
-                uint32 g = len == 4 ? be32(b: bytes, at: d) : 0ui32;
-                // a gAMA of 0 is taken by libpng (as 1.0), so it is seen, though this decoder drops it
-                if (early && len == 4 && g <= 0x7fffffffui32) { seenGama = true; }
-                if (early && len == 4 && g >= 1 && g <= 0x7fffffffui32) { c.hasGamma = true; c.gamma = cast<int64>(g); }
-            } else if (crcGood && kind == CHRM && !seenChrm) {
-                if (early && len == 32) {
-                    bool fits = true;
-                    for (isize i = 0; i < 8; i = i + 1) { if (be32(b: bytes, at: d + i * 4) > 0x7fffffffui32) { fits = false; } }
-                    if (fits) {
-                        seenChrm = true;
-                        c.hasChrm = true;
-                        c.chrm = Chromaticities.make(whiteX: cast<int32>(be32(b: bytes, at: d)), whiteY: cast<int32>(be32(b: bytes, at: d + 4)),
-                            redX: cast<int32>(be32(b: bytes, at: d + 8)), redY: cast<int32>(be32(b: bytes, at: d + 12)),
-                            greenX: cast<int32>(be32(b: bytes, at: d + 16)), greenY: cast<int32>(be32(b: bytes, at: d + 20)),
-                            blueX: cast<int32>(be32(b: bytes, at: d + 24)), blueY: cast<int32>(be32(b: bytes, at: d + 28)));
-                    }
-                }
-            } else if (crcGood && kind == MDCV && !seenMdcv) {
-                if (early && len == 24) {
-                    seenMdcv = true;
-                    c.hasMdcv = true;
-                    c.mdcv.redX = be16(b: bytes, at: d); c.mdcv.redY = be16(b: bytes, at: d + 2);
-                    c.mdcv.greenX = be16(b: bytes, at: d + 4); c.mdcv.greenY = be16(b: bytes, at: d + 6);
-                    c.mdcv.blueX = be16(b: bytes, at: d + 8); c.mdcv.blueY = be16(b: bytes, at: d + 10);
-                    c.mdcv.whiteX = be16(b: bytes, at: d + 12); c.mdcv.whiteY = be16(b: bytes, at: d + 14);
-                    c.mdcv.maxLuminance = be32(b: bytes, at: d + 16);
-                    c.mdcv.minLuminance = be32(b: bytes, at: d + 20);
-                }
-            } else if (crcGood && kind == CLLI && !seenClli) {
-                if (early && len == 8) {
-                    seenClli = true;
-                    c.hasClli = true;
-                    c.clli = ContentLight.make(maxCll: be32(b: bytes, at: d), maxFall: be32(b: bytes, at: d + 4));
-                }
-            } else if (crcGood && kind == EXIF && !seenExif) {
-                uint32 head = len >= 4 ? be32(b: bytes, at: d) : 0ui32;
-                if (head == 0x49492A00ui32 || head == 0x4D4D002Aui32) {
-                    if (!take(left: ref left, amount: cast<int64>(len))) { return refuse(kind: ImageErrorKind::Limit, at: start, chunk: kind); }
-                    seenExif = true;
-                    c.hasExif = true;
-                    exif.addAll(items: bytes.slice(from: d, count: len));
-                }
-            }
-            if (kind == TRNS && crcGood && !seenTrns && !dataStarted) {
-                seenTrns = true;
-                if (h.colourType == 3 && c.hasPalette && len >= 1 && len <= c.paletteEntries) {
-                    for (isize i = 0; i < len; i = i + 1) { alphas[i] = bytes[d + i]; }
-                    c.alphaEntries = len;
-                } else if (h.colourType == 0 && len == 2) {
-                    c.hasKey = true;
-                    c.keyG = (cast<int32>(bytes[d]) << 8) | cast<int32>(bytes[d + 1]);
-                } else if (h.colourType == 2 && len == 6) {
-                    c.hasKey = true;
-                    c.keyR = (cast<int32>(bytes[d]) << 8) | cast<int32>(bytes[d + 1]);
-                    c.keyG = (cast<int32>(bytes[d + 2]) << 8) | cast<int32>(bytes[d + 3]);
-                    c.keyB = (cast<int32>(bytes[d + 4]) << 8) | cast<int32>(bytes[d + 5]);
-                }
-            }
-        }
-        at = at + 12 + len;
+    // The header, as `readHeader` reads it, then the image data and every chunk after it, from where the header stopped.
+    Optional<ImageError> fault = scanHeader(bytes: bytes, options: options, s: ref s, palette: ref palette, alphas: ref alphas,
+                                            icc: ref icc, iccName: ref iccName, exif: ref exif, data: ref data);
+    while (fault.isNone() && !s.ended && !s.truncated) {
+        fault = readChunk(bytes: bytes, options: options, s: ref s, palette: ref palette, alphas: ref alphas, icc: ref icc,
+                     iccName: ref iccName, exif: ref exif, data: ref data);
     }
+    match (fault) {
+        case Some(value: e): { return Result::Err(error: e); }
+        case None: { }
+    };
+    Header h = s.h;
+    Chunks c = s.c;
+    int64 left = s.left;
+    bool truncated = s.truncated;
 
     // The image data, inflated to exactly the rows the header names.
     int64 need = filteredBytes(h: h, left: ref left);

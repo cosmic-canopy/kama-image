@@ -9,7 +9,9 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **decoding** (IMG-1): every colour type and bit depth, palettes, `tRNS`, Adam7 interlacing, an APNG's default image and
   the colour chunks, strict and within limits, with `keepGrey` and `partial`;
 - **encoding** (IMG-2): `standard()` and `archival()`, libpng's adaptive filter and the five fixed ones, the colour
-  chunks written back, the same bytes on every target.
+  chunks written back, the same bytes on every target;
+- **its header** (IMG-14's first part, 2026-12-20, kama 0.9.1165): read to its first `IDAT` with no pixel decoded,
+  through the parse the decode reads its header by.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -137,7 +139,7 @@ height maps and masks; any other image decodes as without it. A caller raises or
   | `Truncated` | the file ends inside a chunk, or before `IEND` |
   | `ChunkType` | a chunk's type is not four ASCII letters |
   | `ChunkCrc` | a critical chunk's CRC does not match, at the CRC's byte |
-  | `ChunkOrder` | a chunk before `IHDR`, a second `IHDR` or `PLTE`, a palette in a grey image, a palette after the image data, image data split by another chunk, a palette image with no `PLTE`, `IEND` before any image data |
+  | `ChunkOrder` | a chunk before `IHDR`, a second `IHDR` or `PLTE`, a palette in a grey image, a palette after the image data, image data split by another chunk, a palette image with no `PLTE` (at its first `IDAT`, before that chunk's CRC is read), `IEND` before any image data |
   | `Header` | `IHDR` is not 13 bytes, a width or height of 0 or past 2³¹−1, a bit depth its colour type does not take, a compression or filter method other than 0, an interlace method past 1 |
   | `Palette` | a `PLTE` that is not a whole number of entries, is empty, holds more than 256 or more than the bit depth allows, or a pixel naming an entry past its end |
   | `Data` | image data that is not a zlib stream, that inflates to fewer or more bytes than the image needs, or a row with no filter 0 to 4 |
@@ -176,6 +178,27 @@ height maps and masks; any other image decodes as without it. A caller raises or
   - every ancillary chunk this decoder does not read.
 
   Bytes after `IEND` are not read.
+
+### PNG's header
+
+`image::png::readHeader(bytes:, options:) -> Result<PngHeader, ImageError>` reads a PNG to its first `IDAT` and decodes
+no pixel. The decode reads its header through the same parse, so the two agree on every fact and every refusal before the
+image data.
+
+- **`PngHeader`**, a value:
+  - `width()` and `height()`, `bitDepth()` and `colourType()` (0 grey, 2 RGB, 3 a palette's, 4 grey with alpha, 6
+    RGBA), `interlaced()`;
+  - `paletteEntries()`, a palette image's `PLTE` entries, else 0;
+  - `hasAlpha()`, an alpha channel, or a `tRNS` before the data that gives one;
+  - `colorSpace()`, as the decode gives it;
+  - from `pHYs` (9 bytes, before `IDAT`, once, as libpng takes it): `hasPixelDimensions()`, `pixelsPerUnitX()` and
+    `pixelsPerUnitY()`, `inMetres()` (unit 1), and `squarePixels()`, true where there is no `pHYs`;
+  - from `acTL` (8 bytes, before `IDAT`, once, at least one frame): `animated()`, `frames()` (1 for a still image) and
+    `plays()` (0 forever, and for a still image);
+  - `dataOffset()`, the first `IDAT`'s byte.
+- **Refused** as the decode refuses a file up to its first `IDAT`, and there, as libpng's `png_read_info` does, a palette
+  image with no `PLTE` (`ChunkOrder` at the `IDAT`'s byte). Nothing past that `IDAT`'s length and type is read, so a cut
+  or a broken CRC after it is the decode's to refuse.
 
 ## PNG encoding
 
@@ -232,7 +255,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded. 1,401 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded. 1,644 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -263,6 +286,12 @@ each other's:
   - a gAMA of 0, out of place, or repeated, and one after a gAMA of 0;
   - Exif repeated, short, or past `maxBytes`;
   - mDCV and cLLI of the wrong length.
+- **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
+  interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
+  refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out
+  of place, the wrong length, with a bad CRC, repeated, and after a broken one, and an `acTL` of no frames; and where the
+  read stops: a cut before and inside its first `IDAT`, a palette image with no `PLTE`, a bad `IDAT` CRC, image data
+  that does not inflate, a `PLTE` after the data, no PNG signature, and a header past its limits.
 - **`convert(to:)`** (`tests/src/convert.kama`): every 8-bit value to 16 bits and every 16-bit value to 8, half floats
   from known float32 values (a tie, the largest finite, infinity, the smallest subnormal) and back, clamping and NaN,
   each channel mapping, the refusals, and the metadata kept.
@@ -285,7 +314,9 @@ each other's:
   kept grey) were read with no warning, and none differed.
 - **The sweep** (`tests/src/sweep.kama`, `imagetests --sweep`), natively in debug and in release: every single-bit flip
   and every truncation of every fixture libpng decodes (crafted ones up to 3 KB), each truncation again with `partial`,
-  1,323,740 decodes, with no trap. A flip
+  1,323,740 decodes, with no trap. Each flip and each whole-file truncation has its header read too, held to the decode
+  as above: a refusal of the same kind, byte and chunk, or, where the decode alone refuses, at or past the first
+  `IDAT`. A flip
   inside a chunk's type or data has the chunk's CRC put right first, as libpng's OSS-Fuzz harness has libpng ignore
   CRCs, so the flip reaches the code behind the check. The debug build compiles the package and std at the release
   level (`debug.optimize` in `tests/kama.json`), which keeps kama's overflow traps and bounds checks: about 24 s a leg

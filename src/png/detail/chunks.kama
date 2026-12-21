@@ -6,8 +6,8 @@
 import { std::collections::ConstView, image::ColorSpace, image::Primaries, image::Transfer, image::Chromaticities,
          image::MasteringDisplay, image::ContentLight };
 
-export { IHDR, PLTE, IDAT, IEND, TRNS, CICP, ICCP, SRGB, GAMA, CHRM, MDCV, CLLI, EXIF, be32, be16, paeth, Chunks, iccValid,
-         spaceOf };
+export { IHDR, PLTE, IDAT, IEND, TRNS, CICP, ICCP, SRGB, GAMA, CHRM, MDCV, CLLI, EXIF, PHYS, ACTL, be32, be16, paeth, Chunks,
+         iccValid, spaceOf };
 
 comptime uint32 IHDR = 0x49484452ui32;
 comptime uint32 PLTE = 0x504C5445ui32;
@@ -22,6 +22,8 @@ comptime uint32 CHRM = 0x6348524Dui32;
 comptime uint32 MDCV = 0x6D444356ui32;
 comptime uint32 CLLI = 0x634C4C49ui32;
 comptime uint32 EXIF = 0x65584966ui32;
+comptime uint32 PHYS = 0x70485973ui32;
+comptime uint32 ACTL = 0x6163544Cui32;
 
 fn uint32 be32(ConstView<uint8> b, isize at) {
     return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
@@ -67,6 +69,15 @@ type value Chunks {
     public bool hasClli = false;
     public ContentLight clli = ContentLight.make(maxCll: 0, maxFall: 0);
     public bool hasExif = false;
+    // the pixel's shape and the animation, each before the first IDAT and once: pHYs's pixels a unit across and down
+    // and its unit (1 the metre, 0 unknown); acTL's frames and plays (0 forever)
+    public bool hasPhys = false;
+    public uint32 physX = 0;
+    public uint32 physY = 0;
+    public uint8 physUnit = 0;
+    public bool hasActl = false;
+    public uint32 frames = 0;
+    public uint32 plays = 0;
 
     public ctor none() { }
 }

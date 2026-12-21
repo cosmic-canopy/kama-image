@@ -5,6 +5,17 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `image::png::readHeader` and `PngHeader`: a PNG's facts to its first `IDAT`, no pixel decoded: its size, depth,
+  colour type, interlacing, palette, alpha and colour space as the decode gives them, `pHYs`'s pixel dimensions and
+  `acTL`'s frames and plays. The decode reads its header through the same parse (IMG-14).
+
+### Changed
+
+- A palette image with no `PLTE` is refused at its first `IDAT`'s type, before that chunk's CRC or a cut inside it is
+  read, as libpng's `png_read_info` refuses it: still `ChunkOrder`, now where the header read stops.
+
 ## [0.1.0] — 2026-12-06
 
 ### Added

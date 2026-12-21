@@ -38,7 +38,7 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 | module | what it holds |
 |---|---|
 | `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits` |
-| `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter` |
+| `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 
 Each format is a module of its own, so a program carries only the formats it imports.
 
@@ -65,6 +65,9 @@ Each format is a module of its own, so a program carries only the formats it imp
 - **Decoding:** every colour type and bit depth, palettes and `tRNS`, Adam7 interlacing, and an animated PNG's
   default image. Expanded to RGBA at the file's own depth, or kept grey with `DecodeOptions.keepGrey`, for height maps
   and masks. `DecodeOptions.partial` gives the rows of a file that ends early, for a viewer.
+- **Its header alone:** `readHeader` gives a PNG's size, depth, colour type, palette, alpha and colour space as the
+  decode gives them, its pixels' dimensions (`pHYs`) and its frames and plays (`acTL`), reading to its first `IDAT` with
+  no pixel decoded, and refuses a file as the decode does up to there.
 - **Encoding:** grey, grey with alpha, RGB or RGBA at 8 or 16 bits, as the image holds them (an opaque image's alpha
   channel is not written), with libpng's adaptive filter or any one of the five. Premultiplied alpha and float samples
   are refused, since PNG cannot hold them.
@@ -80,10 +83,11 @@ A later format that vendors one will say so here.
 
 ## Tests
 
-`tests/` is one program, run natively and on the web under node, each in debug and release: 1,401 cases on each, and
+`tests/` is one program, run natively and on the web under node, each in debug and release: 1,644 cases on each, and
 every leg's encoded bytes held to every other's. Natively, the sweep decodes every single-bit flip and every truncation
-of every fixture libpng decodes, 1,323,740 decodes, and fails on a trap. The expected answers are written by a script
-from libpng's own decode, never by hand. `tools/test.sh`, in the repository, runs all of it.
+of every fixture libpng decodes, 1,323,740 decodes, reads each one's header too, and fails on a trap or where the two
+disagree. The expected answers are written by a script from libpng's own decode, never by hand. `tools/test.sh`, in the
+repository, runs all of it.
 
 ## License
 

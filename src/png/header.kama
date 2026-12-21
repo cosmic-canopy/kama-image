@@ -1,0 +1,101 @@
+// image::png's header read (IMG-14; AGENTS.image.md § Decided, 6): a PNG's facts, read to its first IDAT with no pixel
+// decoded, through the one parse its decode reads its header by, so the two agree on every fact and every refusal
+// before the image data.
+//
+//   Result<PngHeader, ImageError> r = readHeader(bytes: file.view(), options: DecodeOptions.defaults());
+//
+// It reads what the decode reads before the data, IHDR, PLTE, tRNS and the colour chunks, and two chunks the decode
+// does not: pHYs, the pixel's shape, and acTL, an animated PNG's frames. A file is refused as the decode refuses it up
+// to its first IDAT, and there where libpng's png_read_info refuses it (a palette image with no PLTE); what lies past
+// that IDAT's length and type is not read.
+
+import {
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    image::ImageError, image::ColorSpace, image::DecodeOptions,
+    image::png::detail::Scan, image::png::detail::scanHeader, image::png::detail::spaceOf,
+};
+
+export { PngHeader, readHeader };
+
+// A PNG's facts, as its header gives them.
+type value PngHeader {
+    isize w = 0;
+    isize h = 0;
+    isize depth = 0;
+    isize colour = 0;
+    bool interlace = false;
+    isize entries = 0;
+    bool alpha = false;
+    ColorSpace space = ColorSpace.unspecified();
+    bool phys = false;
+    uint32 physX = 0;
+    uint32 physY = 0;
+    bool metres = false;
+    bool actl = false;
+    isize frameCount = 1;
+    isize playCount = 0;
+    int64 firstData = 0;
+
+    ctor of(const ref Scan s) {
+        this.w = cast<isize>(s.h.width);
+        this.h = cast<isize>(s.h.height);
+        this.depth = cast<isize>(s.h.depth);
+        this.colour = cast<isize>(s.h.colourType);
+        this.interlace = s.h.interlaced;
+        this.entries = s.c.paletteEntries;
+        this.alpha = s.h.colourType == 4 || s.h.colourType == 6 || s.c.hasKey || s.c.alphaEntries > 0;
+        this.space = spaceOf(c: s.c);
+        this.phys = s.c.hasPhys;
+        this.physX = s.c.physX;
+        this.physY = s.c.physY;
+        this.metres = s.c.hasPhys && s.c.physUnit == 1;
+        this.actl = s.c.hasActl;
+        this.frameCount = s.c.hasActl ? cast<isize>(s.c.frames) : 1;
+        this.playCount = s.c.hasActl ? cast<isize>(s.c.plays) : 0;
+        this.firstData = cast<int64>(s.at);
+    }
+    friend readHeader[of];
+
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // IHDR's bit depth, 1, 2, 4, 8 or 16, and its colour type: 0 grey, 2 RGB, 3 a palette's, 4 grey with alpha, 6 RGBA.
+    public const fn isize bitDepth() { return this.depth; }
+    public const fn isize colourType() { return this.colour; }
+    public const fn bool interlaced() { return this.interlace; }
+    // A palette image's PLTE entries, 0 for any other.
+    public const fn isize paletteEntries() { return this.entries; }
+    // An alpha channel, or a tRNS before the data that gives one, as the decode gives it.
+    public const fn bool hasAlpha() { return this.alpha; }
+    // The colour chunks' colour space, as the decode gives it (AGENTS.image.md § Decided, 1).
+    public const fn ColorSpace colorSpace() { return this.space; }
+    // pHYs: whether the file gives its pixels' dimensions, the pixels a unit across and down, and whether the unit is
+    // the metre, not unknown. Square pixels where it gives none, as the PNG Third Edition reads a file without one.
+    public const fn bool hasPixelDimensions() { return this.phys; }
+    public const fn uint32 pixelsPerUnitX() { return this.physX; }
+    public const fn uint32 pixelsPerUnitY() { return this.physY; }
+    public const fn bool inMetres() { return this.metres; }
+    public const fn bool squarePixels() { return !this.phys || this.physX == this.physY; }
+    // acTL: whether it is an animated PNG, its frames, 1 for a still image, and its plays, 0 forever and for a still one.
+    public const fn bool animated() { return this.actl; }
+    public const fn isize frames() { return this.frameCount; }
+    public const fn isize plays() { return this.playCount; }
+    // The first IDAT's byte, where the header ends.
+    public const fn int64 dataOffset() { return this.firstData; }
+}
+
+// The header of the PNG in `bytes`, to its first IDAT, held to `options`' limits as the decode holds it.
+fn Result<PngHeader, ImageError> readHeader(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    Scan s = Scan.starting(left: options.limits.maxBytes);
+    FixedArray<uint8> palette = FixedArray.make(size: 768);
+    FixedArray<uint8> alphas = FixedArray.make(size: 256);
+    DynamicArray<uint8> icc = DynamicArray.empty();
+    string iccName = "";
+    DynamicArray<uint8> exif = DynamicArray.empty();
+    DynamicArray<uint8> data = DynamicArray.empty();
+    Optional<ImageError> fault = scanHeader(bytes: bytes, options: options, s: ref s, palette: ref palette, alphas: ref alphas,
+                                            icc: ref icc, iccName: ref iccName, exif: ref exif, data: ref data);
+    return match (fault) {
+        case Some(value: e): Result::Err(error: e);
+        case None: Result::Ok(value: PngHeader.of(s: s));
+    };
+}

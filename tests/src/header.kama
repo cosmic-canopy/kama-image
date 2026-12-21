@@ -1,0 +1,504 @@
+// PNG's header read (IMG-14; AGENTS.image.md § Decided, 6): its facts read to the first IDAT, no pixels decoded, through
+// the one parse the decode reads its header by. Every fixture's header agrees with its decode, or is refused as the
+// decode refuses it; then each fact on a file built here, `pHYs` and `acTL` among them, which the decode does not read;
+// then where the header read stops: at the first IDAT, refusing what libpng's png_read_info refuses there, and reading
+// nothing past it.
+
+import {
+    core::println,
+    std::fs::readFile, std::io::IoError,
+    std::collections::DynamicArray,
+    image::Image, image::ImageError, image::ImageErrorKind, image::AlphaMode, image::ColorSpace, image::Primaries,
+    image::Transfer, image::DecodeOptions,
+    image::png::decode, image::png::readHeader, image::png::PngHeader,
+    Run, Table, fillExpected, put32, chunk, signature, header, headerWith, deflated, rowsOf, empty,
+};
+
+export { pngHeaderCases };
+
+// "" when the header's facts are the decoded image's, else what differs.
+fn string agrees(const ref PngHeader h, const ref Image img) {
+    isize w = h.width();
+    isize ht = h.height();
+    isize iw = img.width();
+    isize ih = img.height();
+    if (w != iw || ht != ih) { return "header ${w}x${ht}, decoded ${iw}x${ih}"; }
+    bool straight = img.alpha() == AlphaMode::Straight;
+    bool alpha = h.hasAlpha();
+    if (alpha != straight) { return "header hasAlpha ${alpha}, decoded straight ${straight}"; }
+    ColorSpace a = h.colorSpace();
+    ColorSpace b = img.colorSpace();
+    if (a.primaries != b.primaries || a.transfer != b.transfer || a.gamma != b.gamma) {
+        return "the header's colour space is not the decoded image's";
+    }
+    if (a.chromaticities.whiteX != b.chromaticities.whiteX || a.chromaticities.redX != b.chromaticities.redX
+        || a.chromaticities.greenY != b.chromaticities.greenY || a.chromaticities.blueY != b.chromaticities.blueY) {
+        return "the header's chromaticities are not the decoded image's";
+    }
+    return "";
+}
+
+// Every fixture read twice, its header and its decode: the same facts where both read it; the same refusal, kind,
+// byte and chunk, where the header read refuses it; and where only the decode refuses it, at or past the first IDAT.
+fn void fixturesAgree(ref Run run) {
+    Table t = Table.make();
+    fillExpected(t: ref t);
+    DecodeOptions options = DecodeOptions.defaults();
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        string dir = name.startsWith(prefix: "h") ? "crafted" : "pngsuite";
+        string path = "fixtures/${dir}/${name}";
+        string label = "header of ${name}";
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+        if (read.isErr()) { run.fail(name: label, why: "cannot read ${path}"); continue; }
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        Result<PngHeader, ImageError> hr = readHeader(bytes: file.view(), options: options);
+        Result<Image, ImageError> dr = decode(bytes: file.view(), options: options);
+        match (hr) {
+            case Ok(value: h): {
+                match (give dr) {
+                    case Ok(value: img): {
+                        string why = agrees(h: h, img: img);
+                        if (why.isEmpty()) { run.pass(); } else { run.fail(name: label, why: why); }
+                    }
+                    case Err(error: e): {
+                        int64 at = e.at();
+                        int64 data = h.dataOffset();
+                        string msg = e.message();
+                        if (at < 0 || at >= data) { run.pass(); }
+                        else { run.fail(name: label, why: "read, where the decode refuses it before the data at ${data} (${msg})"); }
+                    }
+                };
+            }
+            case Err(error: he): {
+                match (give dr) {
+                    case Ok(value: img): { string m = he.message(); run.fail(name: label, why: "refused (${m}), where the decode reads it"); }
+                    case Err(error: e): {
+                        string hm = he.message();
+                        string dm = e.message();
+                        if (he.kind() != e.kind() || he.at() != e.at() || he.chunk() != e.chunk()) {
+                            run.fail(name: label, why: "refused as ${hm}, the decode as ${dm}");
+                        } else { run.pass(); }
+                    }
+                };
+            }
+        };
+    }
+}
+
+// A 4×4 file of colour type `colourType` at `depth` bits, `before` chunks between IHDR and the data, `after` chunks
+// between the data and IEND; its data is rows of zeros, `rowBytes` bytes a row.
+fn DynamicArray<uint8> built(uint8 colourType, uint8 depth, uint8 interlace, isize rowBytes,
+                             const ref DynamicArray<uint8> before, const ref DynamicArray<uint8> after) {
+    DynamicArray<uint8> png = signature();
+    chunk(png: ref png, kind: "IHDR", data: headerWith(w: 4ui32, h: 4ui32, depth: depth, colourType: colourType,
+                                                         compression: 0, filter: 0, interlace: interlace), badCrc: false);
+    png.addAll(items: before.view());
+    chunk(png: ref png, kind: "IDAT", data: deflated(raw: rowsOf(rows: interlace == 1 ? 15 : 4, rowBytes: rowBytes, filter: 0, fill: 0)),
+          badCrc: false);
+    png.addAll(items: after.view());
+    chunk(png: ref png, kind: "IEND", data: empty(), badCrc: false);
+    return give png;
+}
+
+// A chunk of `kind` holding `data`, alone, its CRC wrong when `badCrc`.
+fn DynamicArray<uint8> one(const ref string kind, const ref DynamicArray<uint8> data, bool badCrc) {
+    DynamicArray<uint8> c = DynamicArray.empty();
+    chunk(png: ref c, kind: kind, data: data, badCrc: badCrc);
+    return give c;
+}
+
+// The first `length` bytes of `full`, zeros past its end.
+fn DynamicArray<uint8> sized(const ref DynamicArray<uint8> full, isize length) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    for (isize i = 0; i < length; i = i + 1) { d.add(item: i < full.length() ? full[i] : 0); }
+    return give d;
+}
+
+fn DynamicArray<uint8> phys(uint32 x, uint32 y, uint8 unit, isize length) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    put32(b: ref d, v: x);
+    put32(b: ref d, v: y);
+    d.add(item: unit);
+    return sized(full: d, length: length);
+}
+
+fn DynamicArray<uint8> actl(uint32 frames, uint32 plays, isize length) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    put32(b: ref d, v: frames);
+    put32(b: ref d, v: plays);
+    return sized(full: d, length: length);
+}
+
+// Two chunks, one after the other.
+fn DynamicArray<uint8> both(const ref DynamicArray<uint8> first, const ref DynamicArray<uint8> second) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    d.addAll(items: first.view());
+    d.addAll(items: second.view());
+    return give d;
+}
+
+// A palette of `n` grey entries.
+fn DynamicArray<uint8> plte(isize n) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    for (isize i = 0; i < n * 3; i = i + 1) { d.add(item: truncate<uint8>(i)); }
+    return give d;
+}
+
+fn DynamicArray<uint8> bytes2(uint8 a, uint8 b) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    d.add(item: a); d.add(item: b);
+    return give d;
+}
+
+// The header of `png`, or a failed case named `name` and None.
+fn Optional<PngHeader> headerOf(ref Run run, const ref string name, const ref DynamicArray<uint8> png) {
+    Result<PngHeader, ImageError> r = readHeader(bytes: png.view(), options: DecodeOptions.defaults());
+    return match (r) {
+        case Ok(value: h): Optional::Some(value: h);
+        case Err(error: e): { string m = e.message(); run.fail(name: name, why: "refused (${m})"); := Optional::None; }
+    };
+}
+
+fn void expect(ref Run run, const ref string name, bool held, const ref string why) {
+    if (held) { run.pass(); } else { run.fail(name: name, why: why); }
+}
+
+// Each fact on a file built here.
+fn void facts(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    {
+        string name = "a header's size, depth, colour type, interlace and data offset";
+        DynamicArray<uint8> png = built(colourType: 6, depth: 8, interlace: 1, rowBytes: 16, before: none, after: none);
+        Optional<PngHeader> got = headerOf(run: ref run, name: name, png: png);
+        match (got) {
+            case Some(value: h): {
+                isize w = h.width(); isize ht = h.height(); isize d = h.bitDepth(); isize ct = h.colourType();
+                bool il = h.interlaced(); int64 at = h.dataOffset();
+                expect(run: ref run, name: name, held: w == 4 && ht == 4 && d == 8 && ct == 6 && il && at == 33,
+                       why: "${w}x${ht}, depth ${d}, colour type ${ct}, interlaced ${il}, data at ${at}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a 16-bit grey header, not interlaced, with no palette";
+        DynamicArray<uint8> png = built(colourType: 0, depth: 16, interlace: 0, rowBytes: 8, before: none, after: none);
+        Optional<PngHeader> got = headerOf(run: ref run, name: name, png: png);
+        match (got) {
+            case Some(value: h): {
+                isize d = h.bitDepth(); isize ct = h.colourType(); bool il = h.interlaced(); isize p = h.paletteEntries();
+                bool a = h.hasAlpha();
+                expect(run: ref run, name: name, held: d == 16 && ct == 0 && !il && p == 0 && !a,
+                       why: "depth ${d}, colour type ${ct}, interlaced ${il}, ${p} palette entries, alpha ${a}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a palette's entries are counted, and a palette tRNS gives alpha";
+        DynamicArray<uint8> pal = one(kind: "PLTE", data: plte(n: 5), badCrc: false);
+        DynamicArray<uint8> trns = one(kind: "tRNS", data: bytes2(a: 0, b: 255), badCrc: false);
+        DynamicArray<uint8> before = both(first: pal, second: trns);
+        DynamicArray<uint8> png = built(colourType: 3, depth: 8, interlace: 0, rowBytes: 4, before: before, after: none);
+        Optional<PngHeader> got = headerOf(run: ref run, name: name, png: png);
+        match (got) {
+            case Some(value: h): {
+                isize p = h.paletteEntries(); bool a = h.hasAlpha();
+                expect(run: ref run, name: name, held: p == 5 && a, why: "${p} palette entries, alpha ${a}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a palette with no tRNS has no alpha, nor RGB, and grey or RGB with alpha has it";
+        DynamicArray<uint8> pal = one(kind: "PLTE", data: plte(n: 2), badCrc: false);
+        Optional<PngHeader> p = headerOf(run: ref run, name: name, png: built(colourType: 3, depth: 8, interlace: 0, rowBytes: 4, before: pal, after: none));
+        Optional<PngHeader> rgb = headerOf(run: ref run, name: name, png: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: none, after: none));
+        Optional<PngHeader> ga = headerOf(run: ref run, name: name, png: built(colourType: 4, depth: 8, interlace: 0, rowBytes: 8, before: none, after: none));
+        Optional<PngHeader> rgba = headerOf(run: ref run, name: name, png: built(colourType: 6, depth: 16, interlace: 0, rowBytes: 32, before: none, after: none));
+        bool pa = match (p) { case Some(value: h): h.hasAlpha(); case None: true; };
+        bool ra = match (rgb) { case Some(value: h): h.hasAlpha(); case None: true; };
+        bool gaa = match (ga) { case Some(value: h): h.hasAlpha(); case None: false; };
+        bool rgbaa = match (rgba) { case Some(value: h): h.hasAlpha(); case None: false; };
+        expect(run: ref run, name: name, held: !pa && !ra && gaa && rgbaa,
+               why: "palette ${pa}, RGB ${ra}, grey with alpha ${gaa}, RGBA ${rgbaa}");
+    }
+    {
+        string name = "a grey tRNS key gives alpha, and one after the data does not";
+        Optional<PngHeader> before = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "tRNS", data: bytes2(a: 0, b: 7), badCrc: false), after: none));
+        Optional<PngHeader> after = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: one(kind: "tRNS", data: bytes2(a: 0, b: 7), badCrc: false)));
+        bool b = match (before) { case Some(value: h): h.hasAlpha(); case None: false; };
+        bool a = match (after) { case Some(value: h): h.hasAlpha(); case None: true; };
+        expect(run: ref run, name: name, held: b && !a, why: "before the data ${b}, after it ${a}");
+    }
+    {
+        string name = "a header's colour space is its colour chunks', sRGB given";
+        DynamicArray<uint8> srgb = DynamicArray.empty();
+        srgb.add(item: 0);
+        Optional<PngHeader> got = headerOf(run: ref run, name: name,
+            png: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: one(kind: "sRGB", data: srgb, badCrc: false), after: none));
+        Optional<PngHeader> bare = headerOf(run: ref run, name: name,
+            png: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: none, after: none));
+        bool s = match (got) { case Some(value: h): h.colorSpace().primaries == Primaries::Bt709 && h.colorSpace().transfer == Transfer::Srgb; case None: false; };
+        bool u = match (bare) { case Some(value: h): h.colorSpace().primaries == Primaries::Unspecified && h.colorSpace().transfer == Transfer::Unspecified; case None: false; };
+        expect(run: ref run, name: name, held: s && u, why: "sRGB read ${s}, none unspecified ${u}");
+    }
+}
+
+// pHYs: the pixel's shape, taken as libpng takes it (pngrutil.c's chunk table: 9 bytes, before the first IDAT, once),
+// a broken one dropped.
+fn void pixelShape(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    {
+        string name = "no pHYs: square pixels, no dimensions";
+        Optional<PngHeader> got = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none));
+        match (got) {
+            case Some(value: h): {
+                bool sq = h.squarePixels(); bool has = h.hasPixelDimensions();
+                expect(run: ref run, name: name, held: sq && !has, why: "square ${sq}, dimensions ${has}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a pHYs of 2835 by 2835 a metre: square, its dimensions kept";
+        Optional<PngHeader> got = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "pHYs", data: phys(x: 2835ui32, y: 2835ui32, unit: 1, length: 9), badCrc: false), after: none));
+        match (got) {
+            case Some(value: h): {
+                bool sq = h.squarePixels(); bool has = h.hasPixelDimensions(); uint32 x = h.pixelsPerUnitX();
+                uint32 y = h.pixelsPerUnitY(); bool m = h.inMetres();
+                expect(run: ref run, name: name, held: sq && has && x == 2835ui32 && y == 2835ui32 && m,
+                       why: "square ${sq}, dimensions ${has}, ${x} by ${y}, in metres ${m}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a pHYs of 2 by 1, its unit unknown: not square";
+        Optional<PngHeader> got = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 9), badCrc: false), after: none));
+        match (got) {
+            case Some(value: h): {
+                bool sq = h.squarePixels(); bool m = h.inMetres(); uint32 x = h.pixelsPerUnitX(); uint32 y = h.pixelsPerUnitY();
+                expect(run: ref run, name: name, held: !sq && !m && x == 2ui32 && y == 1ui32, why: "square ${sq}, in metres ${m}, ${x} by ${y}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a pHYs after the data, of 8 or 10 bytes, or with a bad CRC, is dropped";
+        Optional<PngHeader> after = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 9), badCrc: false)));
+        Optional<PngHeader> shortOne = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 8), badCrc: false), after: none));
+        Optional<PngHeader> longOne = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 10), badCrc: false), after: none));
+        Optional<PngHeader> crc = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 9), badCrc: true), after: none));
+        bool a = match (after) { case Some(value: h): h.hasPixelDimensions(); case None: true; };
+        bool s = match (shortOne) { case Some(value: h): h.hasPixelDimensions(); case None: true; };
+        bool l = match (longOne) { case Some(value: h): h.hasPixelDimensions(); case None: true; };
+        bool c = match (crc) { case Some(value: h): h.hasPixelDimensions(); case None: true; };
+        expect(run: ref run, name: name, held: !a && !s && !l && !c, why: "kept after the data ${a}, of 8 ${s}, of 10 ${l}, with a bad CRC ${c}");
+    }
+    {
+        string name = "a second pHYs is dropped, a broken first leaving room for it";
+        DynamicArray<uint8> p3 = one(kind: "pHYs", data: phys(x: 3ui32, y: 1ui32, unit: 0, length: 9), badCrc: false);
+        DynamicArray<uint8> p1 = one(kind: "pHYs", data: phys(x: 1ui32, y: 1ui32, unit: 0, length: 9), badCrc: false);
+        DynamicArray<uint8> p3bad = one(kind: "pHYs", data: phys(x: 3ui32, y: 1ui32, unit: 0, length: 9), badCrc: true);
+        DynamicArray<uint8> p5 = one(kind: "pHYs", data: phys(x: 5ui32, y: 1ui32, unit: 0, length: 9), badCrc: false);
+        DynamicArray<uint8> twice = both(first: p3, second: p1);
+        DynamicArray<uint8> broken = both(first: p3bad, second: p5);
+        Optional<PngHeader> a = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: twice, after: none));
+        Optional<PngHeader> b = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: broken, after: none));
+        uint32 ax = match (a) { case Some(value: h): h.pixelsPerUnitX(); case None: 0ui32; };
+        uint32 bx = match (b) { case Some(value: h): h.pixelsPerUnitX(); case None: 0ui32; };
+        expect(run: ref run, name: name, held: ax == 3ui32 && bx == 5ui32, why: "twice ${ax}, after a broken one ${bx}");
+    }
+}
+
+// acTL: an animated PNG's frames and plays (the PNG Third Edition's § 11.3.6.1), taken as libpng's chunk table takes
+// it (8 bytes, before the first IDAT, once), a broken one dropped, and one of no frames, which is not a valid value.
+fn void animation(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    {
+        string name = "no acTL: one frame, not animated";
+        Optional<PngHeader> got = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none));
+        match (got) {
+            case Some(value: h): {
+                isize f = h.frames(); isize p = h.plays(); bool an = h.animated();
+                expect(run: ref run, name: name, held: f == 1 && p == 0 && !an, why: "${f} frames, ${p} plays, animated ${an}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "an acTL of 3 frames played twice";
+        Optional<PngHeader> got = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "acTL", data: actl(frames: 3ui32, plays: 2ui32, length: 8), badCrc: false), after: none));
+        match (got) {
+            case Some(value: h): {
+                isize f = h.frames(); isize p = h.plays(); bool an = h.animated();
+                expect(run: ref run, name: name, held: f == 3 && p == 2 && an, why: "${f} frames, ${p} plays, animated ${an}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "an acTL after the data, of 7 or 9 bytes, with a bad CRC, or of no frames, is dropped";
+        Optional<PngHeader> after = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: one(kind: "acTL", data: actl(frames: 3ui32, plays: 0ui32, length: 8), badCrc: false)));
+        Optional<PngHeader> shortOne = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "acTL", data: actl(frames: 3ui32, plays: 0ui32, length: 7), badCrc: false), after: none));
+        Optional<PngHeader> longOne = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "acTL", data: actl(frames: 3ui32, plays: 0ui32, length: 9), badCrc: false), after: none));
+        Optional<PngHeader> crc = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "acTL", data: actl(frames: 3ui32, plays: 0ui32, length: 8), badCrc: true), after: none));
+        Optional<PngHeader> zero = headerOf(run: ref run, name: name,
+            png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: one(kind: "acTL", data: actl(frames: 0ui32, plays: 0ui32, length: 8), badCrc: false), after: none));
+        bool a = match (after) { case Some(value: h): h.animated(); case None: true; };
+        bool s = match (shortOne) { case Some(value: h): h.animated(); case None: true; };
+        bool l = match (longOne) { case Some(value: h): h.animated(); case None: true; };
+        bool c = match (crc) { case Some(value: h): h.animated(); case None: true; };
+        bool z = match (zero) { case Some(value: h): h.animated(); case None: true; };
+        expect(run: ref run, name: name, held: !a && !s && !l && !c && !z,
+               why: "kept after the data ${a}, of 7 ${s}, of 9 ${l}, with a bad CRC ${c}, of no frames ${z}");
+    }
+    {
+        string name = "a second acTL is dropped, a broken first leaving room for it";
+        DynamicArray<uint8> a4 = one(kind: "acTL", data: actl(frames: 4ui32, plays: 0ui32, length: 8), badCrc: false);
+        DynamicArray<uint8> a9 = one(kind: "acTL", data: actl(frames: 9ui32, plays: 0ui32, length: 8), badCrc: false);
+        DynamicArray<uint8> a4bad = one(kind: "acTL", data: actl(frames: 4ui32, plays: 0ui32, length: 8), badCrc: true);
+        DynamicArray<uint8> a6 = one(kind: "acTL", data: actl(frames: 6ui32, plays: 0ui32, length: 8), badCrc: false);
+        DynamicArray<uint8> twice = both(first: a4, second: a9);
+        DynamicArray<uint8> broken = both(first: a4bad, second: a6);
+        Optional<PngHeader> a = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: twice, after: none));
+        Optional<PngHeader> b = headerOf(run: ref run, name: name, png: built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: broken, after: none));
+        isize af = match (a) { case Some(value: h): h.frames(); case None: 0; };
+        isize bf = match (b) { case Some(value: h): h.frames(); case None: 0; };
+        expect(run: ref run, name: name, held: af == 4 && bf == 6, why: "twice ${af}, after a broken one ${bf}");
+    }
+}
+
+// The header read refuses `png` as `kind` at byte `at`, and so does the decode.
+fn void bothRefuse(ref Run run, const ref string name, const ref DynamicArray<uint8> png, ImageErrorKind kind, int64 at) {
+    Result<PngHeader, ImageError> hr = readHeader(bytes: png.view(), options: DecodeOptions.defaults());
+    Result<Image, ImageError> dr = decode(bytes: png.view(), options: DecodeOptions.defaults());
+    string want = kind.name();
+    string hw = match (hr) {
+        case Ok(value: h): "read";
+        case Err(error: e): { string m = e.message(); := e.kind() == kind && e.at() == at ? "" : "refused as ${m}"; }
+    };
+    string dw = match (give dr) {
+        case Ok(value: img): "decoded";
+        case Err(error: e): { string m = e.message(); := e.kind() == kind && e.at() == at ? "" : "refused as ${m}"; }
+    };
+    if (hw.isEmpty() && dw.isEmpty()) { run.pass(); }
+    else { run.fail(name: name, why: "the header ${hw}, the decode ${dw}, where both refuse it as ${want} at ${at}"); }
+}
+
+// The header read reads `png`, and the decode refuses it as `kind`.
+fn void onlyDecodeRefuses(ref Run run, const ref string name, const ref DynamicArray<uint8> png, ImageErrorKind kind) {
+    Result<PngHeader, ImageError> hr = readHeader(bytes: png.view(), options: DecodeOptions.defaults());
+    Result<Image, ImageError> dr = decode(bytes: png.view(), options: DecodeOptions.defaults());
+    string want = kind.name();
+    string hw = match (hr) { case Ok(value: h): ""; case Err(error: e): { string m = e.message(); := "refused as ${m}"; } };
+    string dw = match (give dr) {
+        case Ok(value: img): "decoded";
+        case Err(error: e): { string m = e.message(); := e.kind() == kind ? "" : "refused as ${m}"; }
+    };
+    if (hw.isEmpty() && dw.isEmpty()) { run.pass(); }
+    else { run.fail(name: name, why: "the header ${hw}, the decode ${dw}, where the header is read and the decode refuses it as ${want}"); }
+}
+
+// The bytes of `png` up to `n`.
+fn DynamicArray<uint8> cutAt(const ref DynamicArray<uint8> png, isize n) {
+    DynamicArray<uint8> c = DynamicArray.empty();
+    c.addAll(items: png.slice(from: 0, count: n));
+    return give c;
+}
+
+// Where the header read stops: at the first IDAT, refusing there what libpng's png_read_info refuses (pngread.c:
+// "Missing IHDR before IDAT", "Missing PLTE before IDAT"), and reading nothing past it.
+fn void stops(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    DynamicArray<uint8> grey = built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none);
+    {
+        // the first IDAT starts at 33: the signature's 8 and IHDR's 25
+        bothRefuse(run: ref run, name: "a file that ends before its first IDAT is refused by both, at its end",
+                   png: cutAt(png: grey, n: 33), kind: ImageErrorKind::Truncated, at: 33);
+        bothRefuse(run: ref run, name: "a file that ends inside IHDR is refused by both, at its end",
+                   png: cutAt(png: grey, n: 20), kind: ImageErrorKind::Truncated, at: 20);
+        onlyDecodeRefuses(run: ref run, name: "a file that ends inside its first IDAT's length and type has its header read, not its data",
+                          png: cutAt(png: grey, n: 41), kind: ImageErrorKind::Truncated);
+        onlyDecodeRefuses(run: ref run, name: "a file that ends inside its first IDAT's data has its header read",
+                          png: cutAt(png: grey, n: 45), kind: ImageErrorKind::Truncated);
+    }
+    {
+        DynamicArray<uint8> png = signature();
+        chunk(png: ref png, kind: "IDAT", data: deflated(raw: rowsOf(rows: 4, rowBytes: 4, filter: 0, fill: 0)), badCrc: false);
+        chunk(png: ref png, kind: "IEND", data: empty(), badCrc: false);
+        bothRefuse(run: ref run, name: "an IDAT before IHDR is refused by both", png: png, kind: ImageErrorKind::ChunkOrder, at: 8);
+    }
+    {
+        DynamicArray<uint8> png = built(colourType: 3, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none);
+        bothRefuse(run: ref run, name: "a palette image with no PLTE before its first IDAT is refused by both, at the IDAT",
+                   png: png, kind: ImageErrorKind::ChunkOrder, at: 33);
+    }
+    {
+        // libpng's png_read_info refuses it at the IDAT's type, before its CRC is read
+        DynamicArray<uint8> png = signature();
+        chunk(png: ref png, kind: "IHDR", data: header(w: 4ui32, h: 4ui32, depth: 8, colourType: 3), badCrc: false);
+        chunk(png: ref png, kind: "IDAT", data: deflated(raw: rowsOf(rows: 4, rowBytes: 4, filter: 0, fill: 0)), badCrc: true);
+        chunk(png: ref png, kind: "IEND", data: empty(), badCrc: false);
+        bothRefuse(run: ref run, name: "a palette image with no PLTE is refused at its first IDAT before that IDAT's CRC",
+                   png: png, kind: ImageErrorKind::ChunkOrder, at: 33);
+    }
+    {
+        DynamicArray<uint8> png = signature();
+        chunk(png: ref png, kind: "IHDR", data: header(w: 4ui32, h: 4ui32, depth: 8, colourType: 0), badCrc: false);
+        chunk(png: ref png, kind: "IDAT", data: deflated(raw: rowsOf(rows: 4, rowBytes: 4, filter: 0, fill: 0)), badCrc: true);
+        chunk(png: ref png, kind: "IEND", data: empty(), badCrc: false);
+        onlyDecodeRefuses(run: ref run, name: "a first IDAT with a bad CRC has its header read", png: png, kind: ImageErrorKind::ChunkCrc);
+    }
+    {
+        DynamicArray<uint8> png = signature();
+        chunk(png: ref png, kind: "IHDR", data: header(w: 4ui32, h: 4ui32, depth: 8, colourType: 0), badCrc: false);
+        DynamicArray<uint8> junk = DynamicArray.empty();
+        for (isize i = 0; i < 20; i = i + 1) { junk.add(item: 0xAB); }
+        chunk(png: ref png, kind: "IDAT", data: junk, badCrc: false);
+        chunk(png: ref png, kind: "IEND", data: empty(), badCrc: false);
+        onlyDecodeRefuses(run: ref run, name: "image data that does not inflate has its header read", png: png, kind: ImageErrorKind::Data);
+    }
+    {
+        DynamicArray<uint8> after = one(kind: "PLTE", data: plte(n: 2), badCrc: false);
+        onlyDecodeRefuses(run: ref run, name: "a PLTE after the data has its header read",
+                          png: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: none, after: after), kind: ImageErrorKind::ChunkOrder);
+    }
+    {
+        DynamicArray<uint8> png = signature();
+        png[3] = 0x48;
+        bothRefuse(run: ref run, name: "a file that is no PNG is refused by both at the signature's byte", png: png,
+                   kind: ImageErrorKind::Signature, at: 3);
+    }
+    {
+        DecodeOptions small = DecodeOptions.defaults();
+        small.limits.maxBytes = 32;
+        Result<PngHeader, ImageError> r = readHeader(bytes: grey.view(), options: small);
+        bool limited = match (r) { case Ok(value: h): false; case Err(error: e): e.kind() == ImageErrorKind::Limit && e.at() == 8; };
+        expect(run: ref run, name: "a header past the limits it is given is refused at IHDR, as the decode refuses it", held: limited,
+               why: "not refused as a limit at IHDR");
+    }
+}
+
+fn void pngHeaderCases(ref Run run) {
+    fixturesAgree(run: ref run);
+    facts(run: ref run);
+    pixelShape(run: ref run);
+    animation(run: ref run);
+    stops(run: ref run);
+}
