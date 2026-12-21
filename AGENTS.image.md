@@ -24,7 +24,7 @@ image format). Its first users:
 
 **Seeded on 2026-11-14 with `kama seed` on kama 0.9.947+gf919c10e; built on 0.9.949, kyoten's pin.** IMG-1, PNG
 decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-14, a header read, is under way in
-this package (PNG's and JPEG's are built, with `image::header::readHeader`), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
+this package (PNG's and JPEG's are built, with `image::header::readHeader`; WebP's, then KTX2's, are next), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06).
