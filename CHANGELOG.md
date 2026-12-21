@@ -10,6 +10,9 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `image::png::readHeader` and `PngHeader`: a PNG's facts to its first `IDAT`, no pixel decoded: its size, depth,
   colour type, interlacing, palette, alpha and colour space as the decode gives them, `pHYs`'s pixel dimensions and
   `acTL`'s frames and plays. The decode reads its header through the same parse (IMG-14).
+- `image::header::readHeader`, `ImageInfo` and `ImageFormat`: a file's facts whatever its format, told by its
+  signature: its format, size, channels, bits, alpha, colour space, pixel shape and frames, built from the format's own
+  header (`PngHeader.info()`), in a module that imports no decoder.
 
 ### Changed
 

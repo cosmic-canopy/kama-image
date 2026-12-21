@@ -11,7 +11,8 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **encoding** (IMG-2): `standard()` and `archival()`, libpng's adaptive filter and the five fixed ones, the colour
   chunks written back, the same bytes on every target;
 - **its header** (IMG-14's first part, 2026-12-20, kama 0.9.1165): read to its first `IDAT` with no pixel decoded,
-  through the parse the decode reads its header by.
+  through the parse the decode reads its header by, and given as the `ImageInfo` that `image::header::readHeader`
+  gives for any format.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -121,6 +122,23 @@ height maps and masks; any other image decodes as without it. A caller raises or
 | `maxChunkBytes` | 8,000,000 | every chunk but image data |
 | `maxAncillaryChunks` | 1,000 | how many ancillary chunks a file may hold |
 
+## Header reads
+
+`image::header::readHeader(bytes:, options:) -> Result<ImageInfo, ImageError>` tells a file's format by its signature's
+first byte and reads that format's header with no pixel decoded, held to `options`' limits as a decode is. It is a
+module of its own, so a program that reads headers imports no decoder.
+
+- **`ImageFormat`** (`@nonExhaustive`): `Png`, with `name()` (`"PNG"`) and `mimeType()` (`"image/png"`).
+- **`ImageInfo`**, a value, built with `ImageInfo.make(…)` from a format's own header (PNG's `PngHeader.info()`):
+  - `format()`, `width()` and `height()`;
+  - `channels()`, 1 to 4 with the alpha counted: grey 1, grey with alpha 2, colour 3, colour with alpha 4, whether the
+    alpha is stored or a key's (a PNG's `tRNS`), a palette's entries counting as colour;
+  - `bitDepth()`, the bits the file stores a sample at, a palette image's index's;
+  - `hasAlpha()` and `colorSpace()`, unspecified where the file says nothing;
+  - `squarePixels()`, true where the file says nothing, and `frames()`, 1 for a still image.
+- **Refused:** an empty file as `Truncated` at byte 0; a first byte no format's signature starts with as `Signature` at
+  byte 0; past it, as that format's own header read refuses the file, kind, byte and chunk.
+
 ## PNG
 
 `image::png::decode(bytes:, options:) -> Result<Image, ImageError>`:
@@ -195,7 +213,8 @@ image data.
     `pixelsPerUnitY()`, `inMetres()` (unit 1), and `squarePixels()`, true where there is no `pHYs`;
   - from `acTL` (8 bytes, before `IDAT`, once, at least one frame): `animated()`, `frames()` (1 for a still image) and
     `plays()` (0 forever, and for a still image);
-  - `dataOffset()`, the first `IDAT`'s byte.
+  - `dataOffset()`, the first `IDAT`'s byte;
+  - `info()`, its facts as an `ImageInfo`: a `tRNS`'s alpha counted as a channel, and `bitDepth()` IHDR's.
 - **Refused** as the decode refuses a file up to its first `IDAT`, and there, as libpng's `png_read_info` does, a palette
   image with no `PLTE` (`ChunkOrder` at the `IDAT`'s byte). Nothing past that `IDAT`'s length and type is read, so a cut
   or a broken CRC after it is the decode's to refuse.
@@ -286,6 +305,9 @@ each other's:
   - a gAMA of 0, out of place, or repeated, and one after a gAMA of 0;
   - Exif repeated, short, or past `maxBytes`;
   - mDCV and cLLI of the wrong length.
+- **The header read of any format** (`tests/src/info.kama`): every fixture read as any format and as a PNG, to the
+  same facts or the same refusal; each colour type's channels and bits, with and without a `tRNS`; the pixels' shape,
+  the frames and the colour space; and what is refused before a format's reader, and passed on from PNG's.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out

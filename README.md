@@ -37,7 +37,8 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 
 | module | what it holds |
 |---|---|
-| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits` |
+| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `ImageInfo` and `ImageFormat` |
+| `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported |
 | `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 
 Each format is a module of its own, so a program carries only the formats it imports.

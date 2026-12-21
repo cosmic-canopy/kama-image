@@ -1,0 +1,27 @@
+// image::header: a file's facts, whatever its format (IMG-14; AGENTS.image.md § Decided, 6). It tells the format by its
+// signature's first byte, then that format's own header read checks the rest of the signature and reads the header,
+// no pixel decoded, so a refusal is that reader's, naming its byte. A program that reads headers imports no decoder.
+//
+//   Result<ImageInfo, ImageError> r = readHeader(bytes: file.view(), options: DecodeOptions.defaults());
+
+import {
+    std::collections::ConstView,
+    image::ImageError, image::ImageErrorKind, image::ImageInfo, image::DecodeOptions,
+    image::png::readHeader as readPngHeader, image::png::PngHeader,
+};
+
+export { readHeader };
+
+// The facts of the file in `bytes`, held to `options`' limits as a decode holds it. A file of no format this package
+// reads is refused as `Signature` at its first byte, and an empty one as `Truncated` there.
+fn Result<ImageInfo, ImageError> readHeader(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    if (bytes.length() == 0) { return Result::Err(error: ImageError.make(kind: ImageErrorKind::Truncated, at: 0, chunk: 0)); }
+    if (bytes[0] == 137) {
+        Result<PngHeader, ImageError> r = readPngHeader(bytes: bytes, options: options);
+        return match (r) {
+            case Ok(value: h): Result::Ok(value: h.info());
+            case Err(error: e): Result::Err(error: e);
+        };
+    }
+    return Result::Err(error: ImageError.make(kind: ImageErrorKind::Signature, at: 0, chunk: 0));
+}

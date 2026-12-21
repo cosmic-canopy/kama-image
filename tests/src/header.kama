@@ -14,7 +14,7 @@ import {
     Run, Table, fillExpected, put32, chunk, signature, header, headerWith, deflated, rowsOf, empty,
 };
 
-export { pngHeaderCases };
+export { pngHeaderCases, built, one, phys, actl, plte, both, bytes2, expect, cutAt };
 
 // "" when the header's facts are the decoded image's, else what differs.
 fn string agrees(const ref PngHeader h, const ref Image img) {

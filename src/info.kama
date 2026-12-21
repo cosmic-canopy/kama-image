@@ -1,0 +1,69 @@
+// What a header read gives for any format (AGENTS.image.md § Decided, 6): one value, built from each format's own
+// header, so a caller that wants a file's size, its channels or its colour asks no format by name. A format's own facts
+// stay on that format's header type: PNG's on `image::png::PngHeader`.
+
+import { ColorSpace };
+
+export { ImageFormat, ImageInfo };
+
+// The formats a header read tells by their signatures. More come with their readers, so outside this package a `match`
+// on one needs `case _:`.
+@nonExhaustive
+type enum ImageFormat {
+    Png;
+
+    public const fn string name() {
+        return match (this) {
+            case Png: "PNG";
+        };
+    }
+
+    // Its media type, as IANA registers it and glTF's `image.mimeType` names it.
+    public const fn string mimeType() {
+        return match (this) {
+            case Png: "image/png";
+        };
+    }
+}
+
+// A file's facts, read from its header with no pixel decoded.
+type value ImageInfo {
+    ImageFormat kind = ImageFormat::Png;
+    isize w = 0;
+    isize h = 0;
+    isize channelCount = 0;
+    isize bits = 0;
+    bool alpha = false;
+    ColorSpace space = ColorSpace.unspecified();
+    bool square = true;
+    isize frameCount = 1;
+
+    public ctor make(ImageFormat format, isize width, isize height, isize channels, isize bitDepth, bool hasAlpha,
+                     ColorSpace colorSpace, bool squarePixels, isize frames) {
+        this.kind = format;
+        this.w = width;
+        this.h = height;
+        this.channelCount = channels;
+        this.bits = bitDepth;
+        this.alpha = hasAlpha;
+        this.space = colorSpace;
+        this.square = squarePixels;
+        this.frameCount = frames;
+    }
+
+    public const fn ImageFormat format() { return this.kind; }
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // The channels the image has, 1 to 4, its alpha counted: a grey image is 1, grey with alpha 2, colour 3 and colour
+    // with alpha 4, whether the alpha is stored or a key's (a PNG's tRNS), and a palette's entries are colour.
+    public const fn isize channels() { return this.channelCount; }
+    // The bits the file stores a sample at: a palette image's index's.
+    public const fn isize bitDepth() { return this.bits; }
+    public const fn bool hasAlpha() { return this.alpha; }
+    // What its numbers mean as colour, unspecified where the file says nothing (§ Decided, 1).
+    public const fn ColorSpace colorSpace() { return this.space; }
+    // Whether its pixels are as tall as they are wide, as they are where the file says nothing.
+    public const fn bool squarePixels() { return this.square; }
+    // Its frames: 1 for a still image.
+    public const fn isize frames() { return this.frameCount; }
+}

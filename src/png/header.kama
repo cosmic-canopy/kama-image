@@ -11,7 +11,7 @@
 
 import {
     std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
-    image::ImageError, image::ColorSpace, image::DecodeOptions,
+    image::ImageError, image::ColorSpace, image::DecodeOptions, image::ImageFormat, image::ImageInfo,
     image::png::detail::Scan, image::png::detail::scanHeader, image::png::detail::spaceOf,
 };
 
@@ -81,6 +81,15 @@ type value PngHeader {
     public const fn isize plays() { return this.playCount; }
     // The first IDAT's byte, where the header ends.
     public const fn int64 dataOffset() { return this.firstData; }
+
+    // Its facts as every format gives them: its channels counting the alpha a tRNS gives and a palette's entries as
+    // colour, its bits IHDR's depth, a palette's index's, as glTF-Validator's ImageInfo counts both.
+    public const fn ImageInfo info() {
+        isize colours = this.colour == 0 || this.colour == 4 ? 1 : 3;
+        return ImageInfo.make(format: ImageFormat::Png, width: this.w, height: this.h,
+                              channels: colours + (this.alpha ? 1 : 0), bitDepth: this.depth, hasAlpha: this.alpha,
+                              colorSpace: this.space, squarePixels: this.squarePixels(), frames: this.frameCount);
+    }
 }
 
 // The header of the PNG in `bytes`, to its first IDAT, held to `options`' limits as the decode holds it.

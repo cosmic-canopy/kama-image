@@ -1,0 +1,239 @@
+// The header read of any format (IMG-14; AGENTS.image.md § Decided, 6): `image::header::readHeader` tells a file's
+// format by its signature and gives one `ImageInfo`, built from that format's own header. PNG's facts are its
+// `PngHeader`'s, every fixture's agreeing with PNG's own header read; then each fact `ImageInfo` adds on a file built
+// here, its channels and bits for every colour type; then what it refuses before any format's reader is reached, and
+// that a format's refusal is that reader's, byte for byte.
+
+import {
+    std::fs::readFile, std::io::IoError,
+    std::collections::DynamicArray,
+    image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::ColorSpace, image::Primaries,
+    image::Transfer, image::DecodeOptions,
+    image::header::readHeader,
+    image::png::readHeader as readPngHeader, image::png::PngHeader,
+    Run, Table, fillExpected, chunk, signature, empty, built, one, phys, actl, plte, both, bytes2, expect, cutAt,
+};
+
+export { infoCases };
+
+// "" when an `ImageInfo` holds a PNG header's facts, else what differs.
+fn string agreesPng(const ref ImageInfo info, const ref PngHeader h) {
+    isize w = info.width();
+    isize ht = info.height();
+    isize hw = h.width();
+    isize hh = h.height();
+    if (info.format() != ImageFormat::Png) { return "not a PNG"; }
+    if (w != hw || ht != hh) { return "${w}x${ht}, its header ${hw}x${hh}"; }
+    isize bits = info.bitDepth();
+    isize depth = h.bitDepth();
+    if (bits != depth) { return "${bits} bits, its header's depth ${depth}"; }
+    bool alpha = info.hasAlpha();
+    bool ha = h.hasAlpha();
+    if (alpha != ha) { return "alpha ${alpha}, its header's ${ha}"; }
+    isize ct = h.colourType();
+    isize colour = ct == 0 || ct == 4 ? 1 : 3;
+    isize want = colour + (ha ? 1 : 0);
+    isize channels = info.channels();
+    if (channels != want) { return "${channels} channels, where colour type ${ct} with alpha ${ha} has ${want}"; }
+    ColorSpace a = info.colorSpace();
+    ColorSpace b = h.colorSpace();
+    if (a.primaries != b.primaries || a.transfer != b.transfer || a.gamma != b.gamma
+        || a.chromaticities.whiteX != b.chromaticities.whiteX || a.chromaticities.blueY != b.chromaticities.blueY) {
+        return "its colour space is not its header's";
+    }
+    bool sq = info.squarePixels();
+    bool hsq = h.squarePixels();
+    isize f = info.frames();
+    isize hf = h.frames();
+    if (sq != hsq || f != hf) { return "square ${sq}, ${f} frames, its header's ${hsq} and ${hf}"; }
+    return "";
+}
+
+// Every fixture read as any format and as a PNG: the same facts, or the same refusal, kind, byte and chunk.
+fn void fixturesAgree(ref Run run) {
+    Table t = Table.make();
+    fillExpected(t: ref t);
+    DecodeOptions options = DecodeOptions.defaults();
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        string dir = name.startsWith(prefix: "h") ? "crafted" : "pngsuite";
+        string path = "fixtures/${dir}/${name}";
+        string label = "info of ${name}";
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+        if (read.isErr()) { run.fail(name: label, why: "cannot read ${path}"); continue; }
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        Result<ImageInfo, ImageError> ir = readHeader(bytes: file.view(), options: options);
+        Result<PngHeader, ImageError> hr = readPngHeader(bytes: file.view(), options: options);
+        string why = match (ir) {
+            case Ok(value: info): match (hr) {
+                case Ok(value: h): agreesPng(info: info, h: h);
+                case Err(error: e): { string m = e.message(); := "read, where PNG's header read refuses it (${m})"; }
+            };
+            case Err(error: ie): match (hr) {
+                case Ok(value: h): { string m = ie.message(); := "refused (${m}), where PNG's header read reads it"; }
+                case Err(error: e): {
+                    string im = ie.message();
+                    string pm = e.message();
+                    := ie.kind() == e.kind() && ie.at() == e.at() && ie.chunk() == e.chunk() ? "" : "refused as ${im}, PNG's as ${pm}";
+                }
+            };
+        };
+        expect(run: ref run, name: label, held: why.isEmpty(), why: why);
+    }
+}
+
+// The info of `bytes`, or a failed case named `name` and None.
+fn Optional<ImageInfo> infoOf(ref Run run, const ref string name, const ref DynamicArray<uint8> bytes) {
+    Result<ImageInfo, ImageError> r = readHeader(bytes: bytes.view(), options: DecodeOptions.defaults());
+    return match (r) {
+        case Ok(value: i): Optional::Some(value: i);
+        case Err(error: e): { string m = e.message(); run.fail(name: name, why: "refused (${m})"); := Optional::None; }
+    };
+}
+
+// The channels, bits and alpha of a PNG built at `colourType` and `depth`, with `before` between IHDR and its data.
+fn void shapeIs(ref Run run, const ref string name, uint8 colourType, uint8 depth, isize rowBytes,
+                const ref DynamicArray<uint8> before, isize channels, isize bits, bool alpha) {
+    DynamicArray<uint8> none = empty();
+    Optional<ImageInfo> got = infoOf(run: ref run, name: name,
+        bytes: built(colourType: colourType, depth: depth, interlace: 0, rowBytes: rowBytes, before: before, after: none));
+    match (got) {
+        case Some(value: i): {
+            isize c = i.channels(); isize b = i.bitDepth(); bool a = i.hasAlpha();
+            expect(run: ref run, name: name, held: c == channels && b == bits && a == alpha,
+                   why: "${c} channels, ${b} bits, alpha ${a}");
+        }
+        case None: { }
+    };
+}
+
+// Each fact on a PNG built here: its format and type, then its channels and bits for each colour type, counting the
+// alpha a tRNS gives, as glTF-Validator's ImageInfo counts it (`lib/src/data_access/image_decoder.dart` at 40a561d), and
+// a palette's bits as its IHDR gives them, the index's; then its pixels' shape, its frames and its colour space.
+fn void pngFacts(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    {
+        string name = "a PNG's info names its format, its size and its type";
+        Optional<ImageInfo> got = infoOf(run: ref run, name: name,
+            bytes: built(colourType: 6, depth: 8, interlace: 1, rowBytes: 16, before: none, after: none));
+        match (got) {
+            case Some(value: i): {
+                bool png = i.format() == ImageFormat::Png;
+                string mime = i.format().mimeType();
+                string n = i.format().name();
+                isize w = i.width(); isize h = i.height();
+                expect(run: ref run, name: name, held: png && mime == "image/png" && n == "PNG" && w == 4 && h == 4,
+                       why: "PNG ${png}, ${mime}, ${n}, ${w}x${h}");
+            }
+            case None: { }
+        };
+    }
+    DynamicArray<uint8> greyKey = one(kind: "tRNS", data: bytes2(a: 0, b: 7), badCrc: false);
+    DynamicArray<uint8> rgbKey = one(kind: "tRNS", data: both(first: bytes2(a: 0, b: 1), second: both(first: bytes2(a: 0, b: 2), second: bytes2(a: 0, b: 3))), badCrc: false);
+    DynamicArray<uint8> pal = one(kind: "PLTE", data: plte(n: 5), badCrc: false);
+    DynamicArray<uint8> palAlpha = both(first: pal, second: one(kind: "tRNS", data: bytes2(a: 0, b: 255), badCrc: false));
+    shapeIs(run: ref run, name: "grey is one channel", colourType: 0, depth: 8, rowBytes: 4, before: none, channels: 1, bits: 8, alpha: false);
+    shapeIs(run: ref run, name: "grey at 2 bits is one channel of 2 bits", colourType: 0, depth: 2, rowBytes: 1, before: none, channels: 1, bits: 2, alpha: false);
+    shapeIs(run: ref run, name: "grey with a tRNS key is two channels, alpha one", colourType: 0, depth: 16, rowBytes: 8, before: greyKey, channels: 2, bits: 16, alpha: true);
+    shapeIs(run: ref run, name: "RGB is three channels", colourType: 2, depth: 8, rowBytes: 12, before: none, channels: 3, bits: 8, alpha: false);
+    shapeIs(run: ref run, name: "RGB with a tRNS key is four channels", colourType: 2, depth: 8, rowBytes: 12, before: rgbKey, channels: 4, bits: 8, alpha: true);
+    shapeIs(run: ref run, name: "a palette is three channels, its bits its index's", colourType: 3, depth: 4, rowBytes: 2, before: pal, channels: 3, bits: 4, alpha: false);
+    shapeIs(run: ref run, name: "a palette with a tRNS is four channels", colourType: 3, depth: 8, rowBytes: 4, before: palAlpha, channels: 4, bits: 8, alpha: true);
+    shapeIs(run: ref run, name: "grey with alpha is two channels", colourType: 4, depth: 8, rowBytes: 8, before: none, channels: 2, bits: 8, alpha: true);
+    shapeIs(run: ref run, name: "RGBA at 16 bits is four channels of 16 bits", colourType: 6, depth: 16, rowBytes: 32, before: none, channels: 4, bits: 16, alpha: true);
+    {
+        string name = "a PNG with no pHYs, acTL or colour chunk: square pixels, one frame, its colour unspecified";
+        Optional<ImageInfo> got = infoOf(run: ref run, name: name,
+            bytes: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: none, after: none));
+        match (got) {
+            case Some(value: i): {
+                bool sq = i.squarePixels(); isize f = i.frames();
+                bool u = i.colorSpace().primaries == Primaries::Unspecified && i.colorSpace().transfer == Transfer::Unspecified;
+                expect(run: ref run, name: name, held: sq && f == 1 && u, why: "square ${sq}, ${f} frames, unspecified ${u}");
+            }
+            case None: { }
+        };
+    }
+    {
+        string name = "a PNG's pixels twice as wide as tall, its 3 frames and its sRGB";
+        DynamicArray<uint8> srgb = DynamicArray.empty();
+        srgb.add(item: 0);
+        DynamicArray<uint8> before = both(first: one(kind: "pHYs", data: phys(x: 2ui32, y: 1ui32, unit: 0, length: 9), badCrc: false),
+                                          second: both(first: one(kind: "acTL", data: actl(frames: 3ui32, plays: 0ui32, length: 8), badCrc: false),
+                                                       second: one(kind: "sRGB", data: srgb, badCrc: false)));
+        Optional<ImageInfo> got = infoOf(run: ref run, name: name,
+            bytes: built(colourType: 2, depth: 8, interlace: 0, rowBytes: 12, before: before, after: none));
+        match (got) {
+            case Some(value: i): {
+                bool sq = i.squarePixels(); isize f = i.frames();
+                bool s = i.colorSpace().primaries == Primaries::Bt709 && i.colorSpace().transfer == Transfer::Srgb;
+                expect(run: ref run, name: name, held: !sq && f == 3 && s, why: "square ${sq}, ${f} frames, sRGB ${s}");
+            }
+            case None: { }
+        };
+    }
+}
+
+// `bytes` refused as `kind` at byte `at`, in no chunk.
+fn void refusedAt(ref Run run, const ref string name, const ref DynamicArray<uint8> bytes, ImageErrorKind kind, int64 at) {
+    Result<ImageInfo, ImageError> r = readHeader(bytes: bytes.view(), options: DecodeOptions.defaults());
+    match (r) {
+        case Ok(value: i): { run.fail(name: name, why: "read"); }
+        case Err(error: e): {
+            string m = e.message();
+            expect(run: ref run, name: name, held: e.kind() == kind && e.at() == at && e.chunk() == 0ui32, why: m);
+        }
+    };
+}
+
+// What the read refuses before a format's reader, and a format's refusal passed on as its reader gives it.
+fn void signatures(ref Run run) {
+    DynamicArray<uint8> none = empty();
+    refusedAt(run: ref run, name: "an empty file is cut short at its start", bytes: none, kind: ImageErrorKind::Truncated, at: 0);
+    DynamicArray<uint8> gif = DynamicArray.empty();
+    string text = "GIF89a";
+    borrow text.bytes() as b { foreach (uint8 c in b) { gif.add(item: c); } }
+    for (isize i = 0; i < 20; i = i + 1) { gif.add(item: 0); }
+    refusedAt(run: ref run, name: "a format no reader knows is refused at its first byte", bytes: gif, kind: ImageErrorKind::Signature, at: 0);
+    DynamicArray<uint8> png = built(colourType: 0, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none);
+    refusedAt(run: ref run, name: "a PNG's signature cut short is refused at its end", bytes: cutAt(png: png, n: 5),
+              kind: ImageErrorKind::Truncated, at: 5);
+    DynamicArray<uint8> bent = copy png;
+    bent[3] = 0;
+    refusedAt(run: ref run, name: "a PNG's signature wrong at its fourth byte is refused there", bytes: bent,
+              kind: ImageErrorKind::Signature, at: 3);
+    {
+        string name = "a PNG's refusal past its signature is PNG's header read's, kind, byte and chunk";
+        DynamicArray<uint8> noPalette = built(colourType: 3, depth: 8, interlace: 0, rowBytes: 4, before: none, after: none);
+        Result<ImageInfo, ImageError> r = readHeader(bytes: noPalette.view(), options: DecodeOptions.defaults());
+        Result<PngHeader, ImageError> p = readPngHeader(bytes: noPalette.view(), options: DecodeOptions.defaults());
+        string why = match (r) {
+            case Ok(value: i): "read";
+            case Err(error: e): match (p) {
+                case Ok(value: h): "PNG's header read reads it";
+                case Err(error: pe): {
+                    string m = e.message();
+                    := e.kind() == ImageErrorKind::ChunkOrder && e.kind() == pe.kind() && e.at() == pe.at() && e.chunk() == pe.chunk() ? "" : copy m;
+                }
+            };
+        };
+        expect(run: ref run, name: name, held: why.isEmpty(), why: why);
+    }
+    {
+        string name = "the limits it is given reach PNG's header read";
+        DecodeOptions tight = DecodeOptions.defaults();
+        tight.limits.maxBytes = 32;
+        Result<ImageInfo, ImageError> r = readHeader(bytes: png.view(), options: tight);
+        string why = match (r) {
+            case Ok(value: i): "read";
+            case Err(error: e): { string m = e.message(); := e.kind() == ImageErrorKind::Limit && e.at() == 8 ? "" : copy m; }
+        };
+        expect(run: ref run, name: name, held: why.isEmpty(), why: why);
+    }
+}
+
+fn void infoCases(ref Run run) {
+    fixturesAgree(run: ref run);
+    pngFacts(run: ref run);
+    signatures(run: ref run);
+}
