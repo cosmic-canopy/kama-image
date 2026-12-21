@@ -540,6 +540,12 @@ fn void bitstreamRefusals(ref Run run) {
               w: riff(chunks: chunk(tag: "VP8 ", payload: vp8(width: 6, height: 0))), kind: ImageErrorKind::Header, at: 28, tag: "VP8 ");
     refusedAs(run: ref run, name: "a VP8 chunk of 8 bytes, short of its frame header's 10, is refused at its size",
               w: riff(chunks: chunk(tag: "VP8 ", payload: filler(size: 8))), kind: ImageErrorKind::Header, at: 16, tag: "VP8 ");
+    DynamicArray<uint8> bare = vp8(width: 6, height: 4);
+    Optional<uint8> cut = bare.pop();
+    cut = bare.pop();
+    factsAre(run: ref run, name: "a VP8 chunk of 10 bytes, its frame header alone, is read, as VP8GetInfo reads it",
+             w: riff(chunks: chunk(tag: "VP8 ", payload: bare)),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
     DynamicArray<uint8> magic = vp8lVersioned(width: 6, height: 4, alpha: false, version: 0);
     magic[0] = 0x2e;
     refusedAs(run: ref run, name: "a VP8L image without its 0x2f is refused at it", w: riff(chunks: chunk(tag: "VP8L", payload: magic)),
