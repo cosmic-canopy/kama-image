@@ -24,7 +24,7 @@ image format). Its first users:
 
 **Seeded on 2026-11-14 with `kama seed` on kama 0.9.947+gf919c10e; built on 0.9.949, kyoten's pin.** IMG-1, PNG
 decoding, and IMG-2, PNG encoding, are built ([SPEC.md](SPEC.md)): PNG is whole. IMG-14, a header read, is under way in
-this package (PNG's and JPEG's are built, with `image::header::readHeader`; WebP's, then KTX2's, are next), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
+this package (PNG's, JPEG's and WebP's are built, with `image::header::readHeader`; KTX2's is next), claimed by the Linux box for `@kama/graphics`' glTF image rules (kyoten's rendering.md § Decided,
 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06).
@@ -251,6 +251,24 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
        stb_image's `stbi_info` counts it, and `JpegHeader.components()` says 4; glTF-Validator refuses it as invalid
        data, which `@kama/graphics` follows from that fact. A JFIF density whose two values differ makes the pixels not
        square, which glTF-Validator does not read.
+     - **WebP's header read follows libwebp's demuxer** (`8d94efee91`, `src/demux/demux.c`), which Chrome and Firefox
+       both read WebP through (`WebPDemuxPartial` in blink's `webp_image_decoder.cc` at `e53da48072` and in Gecko's
+       `nsWebPDecoder.cpp` at `566fc83f68`), and reads each frame's bitstream header as the demuxer has `WebPGetFeatures`
+       read it (`VP8GetInfo`, `VP8LGetInfo`). Where libwebp's readers differ, it takes the stricter, each with a reason:
+       - **a `VP8X` of any size but 10 is refused,** as `WebPGetFeatures` and `WebPDecode` refuse it, where the demuxer
+         reads past a longer one; Chrome runs `WebPGetFeatures` over a still image with no alpha, so it refuses one;
+       - **the `VP8X` flags' reserved bits `0x01`, `0x40` and `0x80` are refused,** as the demuxer refuses them
+         (`IsValidExtendedFormat`), where RFC 9649 § 2.7 says "Readers MUST ignore this field": a file the browsers
+         refuse is no file a glTF on the web can show.
+     - **WebP's facts are the demuxer's, as the browsers read them:** its alpha is the demuxer's `ALPHA_FLAG`, an
+       extended file's flag whatever its `ALPH` chunks, and a simple file's lossless bit, which an `ALPH` chunk after the
+       image drops; both browsers take alpha from that flag. Where the alpha flag is clear, the demuxer drops an `ALPH`
+       chunk and `WebPGetFeatures` counts it; the demuxer's is taken. An ICC profile is the ICC flag and the first
+       `ICCP` chunk holding some profile, as Chrome and Firefox fetch it (`WebPDemuxGetChunk(…, "ICCP", 1, …)`), Firefox
+       ignoring the flag where there is no chunk.
+     - **A WebP with no `ICCP` chunk has an unspecified colour space,** as this decision has every format's where the
+       file says nothing. RFC 9649 § 2.7.1.4 says "If this chunk is not present, sRGB SHOULD be assumed", as
+       glTF-Validator assumes it; a renderer that follows the RFC reads unspecified as sRGB itself.
    - **Rejected:**
      - `ImageInfo` alone, which would grow every format's own facts as optional fields;
      - a header type for each format and no shared one, four types for a caller that wants a size;

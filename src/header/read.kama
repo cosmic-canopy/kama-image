@@ -9,6 +9,7 @@ import {
     image::ImageError, image::ImageErrorKind, image::ImageInfo, image::DecodeOptions,
     image::png::readHeader as readPngHeader, image::png::PngHeader,
     image::jpeg::readHeader as readJpegHeader, image::jpeg::JpegHeader,
+    image::webp::readHeader as readWebpHeader, image::webp::WebPHeader,
 };
 
 export { readHeader };
@@ -26,6 +27,13 @@ fn Result<ImageInfo, ImageError> readHeader(ConstView<uint8> bytes, const ref De
     }
     if (bytes[0] == 0xFF) {
         Result<JpegHeader, ImageError> r = readJpegHeader(bytes: bytes);
+        return match (r) {
+            case Ok(value: h): Result::Ok(value: h.info());
+            case Err(error: e): Result::Err(error: e);
+        };
+    }
+    if (bytes[0] == 0x52) {
+        Result<WebPHeader, ImageError> r = readWebpHeader(bytes: bytes);
         return match (r) {
             case Ok(value: h): Result::Ok(value: h.info());
             case Err(error: e): Result::Err(error: e);

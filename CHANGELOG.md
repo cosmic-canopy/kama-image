@@ -16,9 +16,15 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `image::jpeg::readHeader` and `JpegHeader`: a JPEG's facts to its frame header, its size, precision, components and
   process, its JFIF density and whether an ICC profile is embedded, refused as libjpeg-turbo refuses it there and
   stricter in two places glTF-Validator refuses; `ImageFormat::Jpeg`.
+- `image::webp::readHeader` and `WebPHeader`: a WebP's facts as libwebp's demuxer reads them, which Chrome and Firefox
+  read WebP through: its canvas, whether it is extended, lossy or lossless, its alpha, an embedded ICC profile, and an
+  animation's frames and loop count, each frame's bitstream header read and none of its pixels; refused as the demuxer
+  refuses it, and a `VP8X` of any size but 10 as `WebPGetFeatures` refuses it; `ImageFormat::WebP`, read by
+  `image::header::readHeader` from a first byte of `R`.
 
 ### Changed
 
+- `ImageError.message()` prints a chunk type's digits and spaces, a WebP chunk's (`VP8X`, `VP8 `), where it printed `?`.
 - A palette image with no `PLTE` is refused at its first `IDAT`'s type, before that chunk's CRC or a cut inside it is
   read, as libpng's `png_read_info` refuses it: still `ChunkOrder`, now where the header read stops.
 

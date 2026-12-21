@@ -11,12 +11,14 @@ export { ImageFormat, ImageInfo };
 @nonExhaustive
 type enum ImageFormat {
     Png,
-    Jpeg;
+    Jpeg,
+    WebP;
 
     public const fn string name() {
         return match (this) {
             case Png: "PNG";
             case Jpeg: "JPEG";
+            case WebP: "WebP";
         };
     }
 
@@ -25,6 +27,7 @@ type enum ImageFormat {
         return match (this) {
             case Png: "image/png";
             case Jpeg: "image/jpeg";
+            case WebP: "image/webp";
         };
     }
 }

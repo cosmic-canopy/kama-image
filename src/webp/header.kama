@@ -1,0 +1,367 @@
+// image::webp's header read (IMG-14; AGENTS.image.md § Decided, 6): a WebP's facts, read as libwebp's demuxer reads
+// them, with no pixel decoded.
+//
+//   Result<WebPHeader, ImageError> r = readHeader(bytes: file.view());
+//
+// Chrome and Firefox read WebP through libwebp's demuxer (WebPDemuxPartial), so a file it refuses is refused here as it
+// is there (libwebp at 8d94efee91, src/demux/demux.c: ReadHeader, ParseSingleImage, ParseVP8X, ParseVP8XChunks,
+// ParseAnimationFrame, StoreFrame, IsValidSimpleFormat and IsValidExtendedFormat). Each frame's bitstream header, a VP8
+// key frame's or a VP8L image's, is read as the demuxer has WebPGetFeatures read it (src/dec/webp_dec.c, VP8GetInfo in
+// src/dec/vp8_dec.c and VP8LGetInfo in src/dec/vp8l_dec.c). It is stricter in one place, where WebPGetFeatures and
+// WebPDecode refuse and the demuxer reads on: a VP8X chunk of any size but 10, which Chrome refuses through
+// WebPGetFeatures for a still image with no alpha. And it refuses the VP8X flags' reserved bits 0x01, 0x40 and 0x80, as
+// the demuxer does, where RFC 9649 has a reader ignore them.
+//
+// The file is the RIFF its header gives: bytes past it are not read, and a file shorter than it is cut short. A simple
+// file is read to its image, an ALPH chunk after it, and the chunk after those; an extended one is walked to its end by
+// its chunks' headers, each frame's header read and none of its pixels.
+//
+// Its facts are the demuxer's: the canvas, the alpha flag (a simple file's from its image), the frames an animation's
+// ANMF chunks give, and its loop count; and, as the browsers take one, an ICC profile: the ICC flag and the first ICCP
+// chunk, holding some profile.
+
+import {
+    std::collections::ConstView,
+    image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
+    image::ImageFormat, image::ImageInfo,
+};
+
+export { WebPHeader, readHeader };
+
+// A WebP's facts, as its header gives them.
+type value WebPHeader {
+    isize w = 0;
+    isize h = 0;
+    bool ext = false;
+    isize lossyFrames = 0;
+    isize losslessFrames = 0;
+    bool alpha = false;
+    bool icc = false;
+    bool anim = false;
+    isize frameCount = 1;
+    isize playCount = 0;
+
+    ctor of(isize width, isize height, bool extended, isize lossyCount, isize losslessCount, bool hasAlpha, bool profile,
+            bool animated, isize frames, isize plays) {
+        this.w = width;
+        this.h = height;
+        this.ext = extended;
+        this.lossyFrames = lossyCount;
+        this.losslessFrames = losslessCount;
+        this.alpha = hasAlpha;
+        this.icc = profile;
+        this.anim = animated;
+        this.frameCount = frames;
+        this.playCount = plays;
+    }
+    friend readHeader[of];
+
+    // The canvas: a VP8X's, or a simple file's image's.
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // Whether it starts with a VP8X chunk, the extended format.
+    public const fn bool extended() { return this.ext; }
+    // Whether every frame is lossy (VP8), or every frame lossless (VP8L): an animation may be neither.
+    public const fn bool lossy() { return this.losslessFrames == 0; }
+    public const fn bool lossless() { return this.lossyFrames == 0; }
+    // The alpha the demuxer gives: an extended file's alpha flag, a simple file's lossless image's alpha bit.
+    public const fn bool hasAlpha() { return this.alpha; }
+    // An ICC profile embedded: the ICC flag, and the first ICCP chunk holding some profile.
+    public const fn bool hasIccProfile() { return this.icc; }
+    // The profile's, where one is embedded, and otherwise unspecified, never assumed (§ Decided, 1 and 6).
+    public const fn ColorSpace colorSpace() {
+        return this.icc ? ColorSpace.make(primaries: Primaries::IccProfile, transfer: Transfer::IccProfile) : ColorSpace.unspecified();
+    }
+    // The animation flag, its frames, 1 for a still image, and its ANIM's loop count, 0 forever and for a still one.
+    public const fn bool animated() { return this.anim; }
+    public const fn isize frames() { return this.frameCount; }
+    public const fn isize plays() { return this.playCount; }
+
+    // Its facts as every format gives them: colour as 3 channels, 4 with alpha, 8 bits each, square pixels.
+    public const fn ImageInfo info() {
+        return ImageInfo.make(format: ImageFormat::WebP, width: this.w, height: this.h, channels: this.alpha ? 4 : 3,
+                              bitDepth: 8, hasAlpha: this.alpha, colorSpace: this.colorSpace(), squarePixels: true,
+                              frames: this.frameCount);
+    }
+}
+
+// A frame's chunks as StoreFrame keeps them: its ALPH's and its image's start, -1 for none, and where its chunks end;
+// its image's size and kind, and a lossless image's alpha bit.
+type value Frame {
+    public isize alphaAt = -1;
+    public isize imageAt = -1;
+    public isize end = 0;
+    public isize width = 0;
+    public isize height = 0;
+    public bool lossless = false;
+    public bool alpha = false;
+
+    public ctor empty() { }
+}
+
+// The bitstream header WebPGetFeatures reads of an image's chunk.
+type value Bitstream {
+    public isize width = 0;
+    public isize height = 0;
+    public bool alpha = false;
+
+    public ctor of(isize w, isize h, bool a) {
+        this.width = w;
+        this.height = h;
+        this.alpha = a;
+    }
+}
+
+// libwebp's MAX_CHUNK_PAYLOAD, the largest size a chunk or the RIFF may give, and MAX_IMAGE_AREA, 2^32 pixels.
+fn int64 maxPayload() { return 0xFFFFFFF6; }
+fn int64 maxArea() { return 0x100000000; }
+
+fn ImageError fault(ImageErrorKind kind, isize at, uint32 chunk) {
+    return ImageError.make(kind: kind, at: cast<int64>(at), chunk: chunk);
+}
+
+fn isize le16(ConstView<uint8> b, isize at) { return cast<isize>(b[at]) | (cast<isize>(b[at + 1]) << 8); }
+fn int64 le24(ConstView<uint8> b, isize at) {
+    return cast<int64>(b[at]) | (cast<int64>(b[at + 1]) << 8) | (cast<int64>(b[at + 2]) << 16);
+}
+fn int64 le32(ConstView<uint8> b, isize at) { return le24(b: b, at: at) | (cast<int64>(b[at + 3]) << 24); }
+
+// The chunk at `at`'s four letters, as `ImageError.chunk()` gives a chunk.
+fn uint32 tagAt(ConstView<uint8> b, isize at) {
+    return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
+}
+
+// Whether the four bytes at `at` are `tag`.
+fn bool tagged(ConstView<uint8> b, isize at, const ref string tag) {
+    bool same = true;
+    isize i = 0;
+    borrow tag.bytes() as t {
+        foreach (uint8 c in t) {
+            if (b[at + i] != c) { same = false; }
+            i = i + 1;
+        }
+    }
+    return same;
+}
+
+// The chunk at `at`'s size with its pad byte, refused at its size where it passes `end`.
+fn Result<int64, ImageError> paddedSize(ConstView<uint8> b, isize at, isize end) {
+    int64 size = le32(b: b, at: at + 4);
+    int64 padded = size + (size & 1);
+    if (padded > cast<int64>(end - at - 8)) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tagAt(b: b, at: at))); }
+    return Result::Ok(value: padded);
+}
+
+// The bitstream header of the image chunk at `at`, its payload `padded` bytes with its pad: a VP8 key frame's 10 bytes,
+// as VP8GetInfo reads them, or a VP8L image's 5, as VP8LGetInfo does.
+fn Result<Bitstream, ImageError> bitstream(ConstView<uint8> b, isize at, int64 padded) {
+    uint32 tag = tagAt(b: b, at: at);
+    isize data = at + 8;
+    if (tagged(b: b, at: at, tag: "VP8L")) {
+        if (padded < 5) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tag)); }
+        if (b[data] != 0x2f) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data, chunk: tag)); }
+        if ((b[data + 4] >> 5) != 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data + 4, chunk: tag)); }
+        isize w = 1 + (cast<isize>(b[data + 1]) | (cast<isize>(b[data + 2] & 0x3f) << 8));
+        isize h = 1 + (cast<isize>(b[data + 2] >> 6) | (cast<isize>(b[data + 3]) << 2) | (cast<isize>(b[data + 4] & 0x0f) << 10));
+        return Result::Ok(value: Bitstream.of(w: w, h: h, a: (b[data + 4] & 0x10) != 0));
+    }
+    if (padded < 10) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tag)); }
+    if (b[data + 3] != 0x9d || b[data + 4] != 0x01 || b[data + 5] != 0x2a) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data + 3, chunk: tag));
+    }
+    int64 bits = le24(b: b, at: data);
+    bool key = (bits & 1) == 0;
+    bool known = ((bits >> 1) & 7) <= 3;
+    bool shown = ((bits >> 4) & 1) == 1;
+    bool fits = (bits >> 5) < le32(b: b, at: at + 4);
+    if (!key || !known || !shown || !fits) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data, chunk: tag)); }
+    isize w = le16(b: b, at: data + 6) & 0x3fff;
+    isize h = le16(b: b, at: data + 8) & 0x3fff;
+    if (w == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data + 6, chunk: tag)); }
+    if (h == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: data + 8, chunk: tag)); }
+    return Result::Ok(value: Bitstream.of(w: w, h: h, a: false));
+}
+
+// A frame's chunks from `start`, as StoreFrame keeps them: an ALPH chunk and an image chunk, at most one of each, ending
+// at the first other chunk or at `end`. A frame with no image is refused where the image should be.
+fn Result<Frame, ImageError> storeFrame(ConstView<uint8> b, isize start, isize end) {
+    Frame f = Frame.empty();
+    isize s = start;
+    if (end - s < 8) {
+        return Result::Err(error: s == end ? fault(kind: ImageErrorKind::ChunkOrder, at: s, chunk: 0)
+                                           : fault(kind: ImageErrorKind::Header, at: s, chunk: 0));
+    }
+    while (true) {
+        isize at = s;
+        Result<int64, ImageError> sized = paddedSize(b: b, at: at, end: end);
+        int64 padded = match (sized) {
+            case Ok(value: p): p;
+            case Err(error: e): { return Result::Err(error: e); }
+        };
+        bool alphaChunk = tagged(b: b, at: at, tag: "ALPH");
+        bool vp8l = tagged(b: b, at: at, tag: "VP8L");
+        bool image = vp8l || tagged(b: b, at: at, tag: "VP8 ");
+        if (alphaChunk && f.alphaAt < 0) {
+            f.alphaAt = at;
+        } else if (vp8l && f.alphaAt >= 0) {
+            return Result::Err(error: fault(kind: ImageErrorKind::ChunkOrder, at: at, chunk: tagAt(b: b, at: at)));
+        } else if (image && f.imageAt < 0) {
+            Result<Bitstream, ImageError> read = bitstream(b: b, at: at, padded: padded);
+            Bitstream bs = match (read) {
+                case Ok(value: v): v;
+                case Err(error: e): { return Result::Err(error: e); }
+            };
+            f.imageAt = at;
+            f.width = bs.width;
+            f.height = bs.height;
+            f.lossless = vp8l;
+            f.alpha = bs.alpha;
+        } else {
+            break;
+        }
+        s = at + 8 + cast<isize>(padded);
+        if (s == end) { break; }
+        if (end - s < 8) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: s, chunk: 0)); }
+    }
+    if (f.imageAt < 0) {
+        uint32 there = s == end ? 0ui32 : tagAt(b: b, at: s);
+        return Result::Err(error: fault(kind: ImageErrorKind::ChunkOrder, at: s, chunk: there));
+    }
+    f.end = s;
+    return Result::Ok(value: f);
+}
+
+fn Result<WebPHeader, ImageError> refused(ImageError e) { return Result::Err(error: e); }
+
+// The header of the WebP in `bytes`.
+fn Result<WebPHeader, ImageError> readHeader(ConstView<uint8> bytes) {
+    isize n = bytes.length();
+    string riffText = "RIFF";
+    string webpText = "WEBP";
+    for (isize i = 0; i < 12; i = i + 1) {
+        if (i >= 4 && i < 8) { continue; }
+        if (n <= i) { return refused(e: fault(kind: ImageErrorKind::Truncated, at: n, chunk: 0)); }
+        uint8 want = i < 4 ? riffText[i] : webpText[i - 8];
+        if (bytes[i] != want) { return refused(e: fault(kind: ImageErrorKind::Signature, at: i, chunk: 0)); }
+    }
+    int64 riffSize = le32(b: bytes, at: 4);
+    if (riffSize < 12 || riffSize > maxPayload()) { return refused(e: fault(kind: ImageErrorKind::Header, at: 4, chunk: 0)); }
+    if (cast<int64>(n) < riffSize + 8) { return refused(e: fault(kind: ImageErrorKind::Truncated, at: n, chunk: 0)); }
+    isize end = cast<isize>(riffSize + 8);
+
+    if (tagged(b: bytes, at: 12, tag: "VP8 ") || tagged(b: bytes, at: 12, tag: "VP8L")) {
+        // ParseSingleImage: the image is the canvas, and an ALPH chunk is dropped, as no alpha flag keeps one
+        Result<Frame, ImageError> stored = storeFrame(b: bytes, start: 12, end: end);
+        Frame f = match (stored) {
+            case Ok(value: v): v;
+            case Err(error: e): { return refused(e: e); }
+        };
+        bool alpha = f.alphaAt >= 0 ? false : f.alpha;
+        return Result::Ok(value: WebPHeader.of(width: f.width, height: f.height, extended: false,
+                                               lossyCount: f.lossless ? 0 : 1, losslessCount: f.lossless ? 1 : 0,
+                                               hasAlpha: alpha, profile: false, animated: false, frames: 1, plays: 0));
+    }
+    if (!tagged(b: bytes, at: 12, tag: "VP8X")) {
+        return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: 12, chunk: tagAt(b: bytes, at: 12)));
+    }
+
+    // ParseVP8X, and WebPGetFeatures' size of 10
+    uint32 vp8xTag = tagAt(b: bytes, at: 12);
+    if (le32(b: bytes, at: 16) != 10) { return refused(e: fault(kind: ImageErrorKind::Header, at: 16, chunk: vp8xTag)); }
+    if (end - 20 < 10) { return refused(e: fault(kind: ImageErrorKind::Header, at: 16, chunk: vp8xTag)); }
+    uint8 flags = bytes[20];
+    if ((flags & 0xC1) != 0) { return refused(e: fault(kind: ImageErrorKind::Header, at: 20, chunk: vp8xTag)); }
+    int64 canvasW = 1 + le24(b: bytes, at: 24);
+    int64 canvasH = 1 + le24(b: bytes, at: 27);
+    if (canvasW * canvasH >= maxArea()) { return refused(e: fault(kind: ImageErrorKind::Header, at: 24, chunk: vp8xTag)); }
+    bool animated = (flags & 0x02) != 0;
+    bool alphaFlag = (flags & 0x10) != 0;
+    bool iccFlag = (flags & 0x20) != 0;
+
+    // ParseVP8XChunks, each frame held as IsValidExtendedFormat holds it
+    isize s = 30;
+    bool anims = false;
+    isize plays = 0;
+    bool still = false;
+    isize frames = 0;
+    isize lossyCount = 0;
+    isize losslessCount = 0;
+    bool profileSeen = false;
+    bool profile = false;
+    while (s != end) {
+        if (end - s < 8) { return refused(e: fault(kind: ImageErrorKind::Header, at: s, chunk: 0)); }
+        isize at = s;
+        uint32 tag = tagAt(b: bytes, at: at);
+        Result<int64, ImageError> sized = paddedSize(b: bytes, at: at, end: end);
+        int64 padded = match (sized) {
+            case Ok(value: p): p;
+            case Err(error: e): { return refused(e: e); }
+        };
+        s = at + 8 + cast<isize>(padded);
+        if (tagged(b: bytes, at: at, tag: "VP8X")) { return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: at, chunk: tag)); }
+        if (tagged(b: bytes, at: at, tag: "ALPH") || tagged(b: bytes, at: at, tag: "VP8 ") || tagged(b: bytes, at: at, tag: "VP8L")) {
+            // a still image: none in an animation, and one alone
+            if (anims || animated || still) { return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: at, chunk: tag)); }
+            Result<Frame, ImageError> stored = storeFrame(b: bytes, start: at, end: end);
+            Frame f = match (stored) {
+                case Ok(value: v): v;
+                case Err(error: e): { return refused(e: e); }
+            };
+            if (alphaFlag && f.alphaAt > f.imageAt) {
+                return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: f.alphaAt, chunk: tagAt(b: bytes, at: f.alphaAt)));
+            }
+            if (cast<int64>(f.width) != canvasW || cast<int64>(f.height) != canvasH) {
+                return refused(e: fault(kind: ImageErrorKind::Header, at: f.imageAt, chunk: tagAt(b: bytes, at: f.imageAt)));
+            }
+            still = true;
+            frames = 1;
+            if (f.lossless) { losslessCount = 1; } else { lossyCount = 1; }
+            s = f.end;
+        } else if (tagged(b: bytes, at: at, tag: "ANIM")) {
+            if (padded < 6) { return refused(e: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tag)); }
+            if (!anims) {
+                anims = true;
+                plays = le16(b: bytes, at: at + 12);
+            }
+        } else if (tagged(b: bytes, at: at, tag: "ANMF")) {
+            // ParseAnimationFrame: its 16 bytes, then its frame's chunks, within it
+            if (!anims) { return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: at, chunk: tag)); }
+            if (padded < 16) { return refused(e: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tag)); }
+            isize head = at + 8;
+            int64 x = 2 * le24(b: bytes, at: head);
+            int64 y = 2 * le24(b: bytes, at: head + 3);
+            if ((1 + le24(b: bytes, at: head + 6)) * (1 + le24(b: bytes, at: head + 9)) >= maxArea()) {
+                return refused(e: fault(kind: ImageErrorKind::Header, at: head + 6, chunk: tag));
+            }
+            Result<Frame, ImageError> stored = storeFrame(b: bytes, start: head + 16, end: end);
+            Frame f = match (stored) {
+                case Ok(value: v): v;
+                case Err(error: e): { return refused(e: e); }
+            };
+            if (cast<int64>(f.end - head - 16) > padded - 16) { return refused(e: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tag)); }
+            // a frame counts only in an animation, its ALPH first and its image on the canvas
+            if (animated) {
+                if (f.alphaAt > f.imageAt) {
+                    return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: f.alphaAt, chunk: tagAt(b: bytes, at: f.alphaAt)));
+                }
+                if (x + cast<int64>(f.width) > canvasW || y + cast<int64>(f.height) > canvasH) {
+                    return refused(e: fault(kind: ImageErrorKind::Header, at: f.imageAt, chunk: tagAt(b: bytes, at: f.imageAt)));
+                }
+                frames = frames + 1;
+                if (f.lossless) { losslessCount = losslessCount + 1; } else { lossyCount = lossyCount + 1; }
+            }
+            s = f.end;
+        } else if (tagged(b: bytes, at: at, tag: "ICCP")) {
+            if (iccFlag && !profileSeen) {
+                profileSeen = true;
+                profile = padded > 0;
+            }
+        }
+    }
+    // no image, or an animation's frames without the animation flag, which the demuxer keeps none of
+    if (frames == 0) { return refused(e: fault(kind: ImageErrorKind::ChunkOrder, at: end, chunk: 0)); }
+    return Result::Ok(value: WebPHeader.of(width: cast<isize>(canvasW), height: cast<isize>(canvasH), extended: true,
+                                           lossyCount: lossyCount, losslessCount: losslessCount, hasAlpha: alphaFlag,
+                                           profile: profile, animated: animated, frames: frames,
+                                           plays: animated ? plays : 0));
+}

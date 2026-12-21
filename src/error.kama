@@ -47,11 +47,14 @@ fn uint32 chunkCode(const ref string text) {
     return v;
 }
 
-fn string letters() { return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"; }
+fn string letters() { return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"; }
 
+// A chunk type's byte as it prints: a letter or a digit, a space (WebP's `VP8 `), and `?` for any other.
 fn string letter(uint32 c) {
     if (c >= 65 && c <= 90) { isize i = cast<isize>(c - 65); return letters().substring(start: i, end: i + 1); }
     if (c >= 97 && c <= 122) { isize i = cast<isize>(c - 97 + 26); return letters().substring(start: i, end: i + 1); }
+    if (c >= 48 && c <= 57) { isize i = cast<isize>(c - 48 + 52); return letters().substring(start: i, end: i + 1); }
+    if (c == 32) { return " "; }
     return "?";
 }
 

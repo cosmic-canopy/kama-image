@@ -1,0 +1,726 @@
+// WebP's header read (IMG-14; AGENTS.image.md § Decided, 6): a WebP's facts read as libwebp's demuxer reads them, each
+// frame's bitstream header as WebPGetFeatures reads it, no pixel decoded (libwebp at 8d94efee91: src/demux/demux.c,
+// src/dec/webp_dec.c, src/dec/vp8_dec.c and src/dec/vp8l_dec.c). Chrome and Firefox read WebP through that demuxer.
+// Each fact, on files built here chunk by chunk; then what the demuxer refuses, refused the same; then the place the read
+// is stricter, as WebPGetFeatures is; then glTF-Validator's own WebP files and three made by libwebp's encoder; then the
+// same files read as any format; then every flip and cut.
+
+import {
+    std::collections::DynamicArray,
+    image::ImageError, image::ImageErrorKind, image::ImageFormat, image::ImageInfo, image::Primaries, image::Transfer,
+    image::DecodeOptions, image::chunkCode,
+    image::webp::readHeader as readWebpHeader, image::webp::WebPHeader,
+    image::header::readHeader,
+    Run, expect,
+};
+
+export { webpHeaderCases };
+
+fn DynamicArray<uint8> bytesOf(const ref string text) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    borrow text.bytes() as b { foreach (uint8 c in b) { d.add(item: c); } }
+    return give d;
+}
+
+// `v`'s low `bytes` bytes, least significant first, as WebP stores every number.
+fn void le(ref DynamicArray<uint8> d, int64 v, isize bytes) {
+    for (isize i = 0; i < bytes; i = i + 1) { d.add(item: truncate<uint8>(v >> (8 * i))); }
+}
+
+fn DynamicArray<uint8> cat(const ref DynamicArray<uint8> a, const ref DynamicArray<uint8> b) {
+    DynamicArray<uint8> d = copy a;
+    d.addAll(items: b.view());
+    return give d;
+}
+
+fn DynamicArray<uint8> filler(isize size) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    for (isize i = 0; i < size; i = i + 1) { d.add(item: truncate<uint8>(i + 1)); }
+    return give d;
+}
+
+// A chunk whose header says `size`, then `payload` as it is.
+fn DynamicArray<uint8> sized(const ref string tag, int64 size, const ref DynamicArray<uint8> payload) {
+    DynamicArray<uint8> d = bytesOf(text: tag);
+    le(d: ref d, v: size, bytes: 4);
+    d.addAll(items: payload.view());
+    return give d;
+}
+
+// A chunk: its four letters, its payload's size, the payload, and the pad byte an odd size takes.
+fn DynamicArray<uint8> chunk(const ref string tag, const ref DynamicArray<uint8> payload) {
+    DynamicArray<uint8> d = sized(tag: tag, size: cast<int64>(payload.length()), payload: payload);
+    if (payload.length() % 2 == 1) { d.add(item: 0); }
+    return give d;
+}
+
+// RIFF, a size saying `size`, WEBP, then the chunks.
+fn DynamicArray<uint8> riffSized(int64 size, const ref DynamicArray<uint8> chunks) {
+    DynamicArray<uint8> d = bytesOf(text: "RIFF");
+    le(d: ref d, v: size, bytes: 4);
+    DynamicArray<uint8> webp = bytesOf(text: "WEBP");
+    d.addAll(items: webp.view());
+    d.addAll(items: chunks.view());
+    return give d;
+}
+
+// A file of the chunks, its RIFF's size covering them.
+fn DynamicArray<uint8> riff(const ref DynamicArray<uint8> chunks) {
+    return riffSized(size: cast<int64>(chunks.length()) + 4, chunks: chunks);
+}
+
+// A VP8 frame's payload: its 3-byte frame tag (bit 0 clear for a key frame, then a 3-bit profile, the shown bit and the
+// first partition's size), the start code, the width and height in 16 bits each, the top two a scale, and two bytes.
+fn DynamicArray<uint8> vp8Tagged(int64 tag, int64 width, int64 height) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    le(d: ref d, v: tag, bytes: 3);
+    d.add(item: 0x9d); d.add(item: 0x01); d.add(item: 0x2a);
+    le(d: ref d, v: width, bytes: 2);
+    le(d: ref d, v: height, bytes: 2);
+    d.add(item: 0); d.add(item: 0);
+    return give d;
+}
+
+// A shown key frame of profile 0 whose first partition is 1 byte.
+fn DynamicArray<uint8> vp8(int64 width, int64 height) { return vp8Tagged(tag: 0x30, width: width, height: height); }
+
+// A VP8 chunk: 20 bytes, its frame header at its 8th.
+fn DynamicArray<uint8> lossy(int64 width, int64 height) { return chunk(tag: "VP8 ", payload: vp8(width: width, height: height)); }
+
+// A VP8L image's payload: its signature 0x2f, then 14 bits of its width less 1, 14 of its height less 1, the alpha bit
+// and a 3-bit version, read least significant first, and a byte of data.
+fn DynamicArray<uint8> vp8lVersioned(int64 width, int64 height, bool alpha, int64 version) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    d.add(item: 0x2f);
+    int64 a = alpha ? 1 : 0;
+    int64 bits = (width - 1) | ((height - 1) << 14) | (a << 28) | (version << 29);
+    le(d: ref d, v: bits, bytes: 4);
+    d.add(item: 0);
+    return give d;
+}
+
+// A VP8L chunk: 14 bytes.
+fn DynamicArray<uint8> lossless(int64 width, int64 height, bool alpha) {
+    return chunk(tag: "VP8L", payload: vp8lVersioned(width: width, height: height, alpha: alpha, version: 0));
+}
+
+// A VP8X chunk, 18 bytes: its flags (0x02 animation, 0x04 XMP, 0x08 Exif, 0x10 alpha, 0x20 ICC) in the first of four
+// bytes, the other three reserved, and the canvas's width and height, each less 1 in 24 bits.
+fn DynamicArray<uint8> vp8x(int64 flags, int64 width, int64 height) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    le(d: ref d, v: flags, bytes: 4);
+    le(d: ref d, v: width - 1, bytes: 3);
+    le(d: ref d, v: height - 1, bytes: 3);
+    return chunk(tag: "VP8X", payload: d);
+}
+
+// An ANIM chunk, 14 bytes: a background colour and the loop count, 0 forever.
+fn DynamicArray<uint8> anim(int64 loops) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    le(d: ref d, v: 0xFFFFFFFF, bytes: 4);
+    le(d: ref d, v: loops, bytes: 2);
+    return chunk(tag: "ANIM", payload: d);
+}
+
+// An ANMF chunk's 16 bytes before its frame: the frame's place on the canvas, each stored halved, its width and height,
+// each less 1, its duration and a flags byte, in 24 bits each but the last.
+fn DynamicArray<uint8> anmfHead(int64 x, int64 y, int64 width, int64 height) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    le(d: ref d, v: x / 2, bytes: 3);
+    le(d: ref d, v: y / 2, bytes: 3);
+    le(d: ref d, v: width - 1, bytes: 3);
+    le(d: ref d, v: height - 1, bytes: 3);
+    le(d: ref d, v: 100, bytes: 3);
+    d.add(item: 0);
+    return give d;
+}
+
+// An ANMF chunk holding `frame`'s chunks: its frame's chunks start 24 bytes in.
+fn DynamicArray<uint8> anmf(int64 x, int64 y, int64 width, int64 height, const ref DynamicArray<uint8> frame) {
+    return chunk(tag: "ANMF", payload: cat(a: anmfHead(x: x, y: y, width: width, height: height), b: frame));
+}
+
+// An ALPH chunk, 12 bytes: a header byte and two of data, and its pad.
+fn DynamicArray<uint8> alph() { return chunk(tag: "ALPH", payload: filler(size: 3)); }
+
+fn DynamicArray<uint8> other(const ref string tag, isize size) { return chunk(tag: tag, payload: filler(size: size)); }
+
+fn DynamicArray<uint8> none() { return DynamicArray.empty(); }
+
+// A header's facts in one line, to hold to what a case wants.
+fn string described(const ref WebPHeader h) {
+    isize w = h.width(); isize ht = h.height(); isize f = h.frames(); isize p = h.plays();
+    bool x = h.extended(); bool ly = h.lossy(); bool ll = h.lossless(); bool a = h.hasAlpha(); bool i = h.hasIccProfile();
+    bool an = h.animated();
+    return "${w}x${ht} extended ${x} lossy ${ly} lossless ${ll} alpha ${a} icc ${i} animated ${an} frames ${f} plays ${p}";
+}
+
+fn void factsAre(ref Run run, const ref string name, const ref DynamicArray<uint8> w, const ref string want) {
+    Result<WebPHeader, ImageError> r = readWebpHeader(bytes: w.view());
+    string got = match (r) {
+        case Ok(value: h): described(h: h);
+        case Err(error: e): { string m = e.message(); := "refused (${m})"; }
+    };
+    expect(run: ref run, name: name, held: got == want, why: got);
+}
+
+// Refused as `kind` at byte `at`, in the chunk `tag` names, or in none where it is empty.
+fn void refusedAs(ref Run run, const ref string name, const ref DynamicArray<uint8> w, ImageErrorKind kind, int64 at,
+                  const ref string tag) {
+    Result<WebPHeader, ImageError> r = readWebpHeader(bytes: w.view());
+    match (r) {
+        case Ok(value: h): { string d = described(h: h); run.fail(name: name, why: "read: ${d}"); }
+        case Err(error: e): {
+            string m = e.message();
+            uint32 want = tag.isEmpty() ? 0ui32 : chunkCode(text: tag);
+            expect(run: ref run, name: name, held: e.kind() == kind && e.at() == at && e.chunk() == want, why: m);
+        }
+    };
+}
+
+// Each fact, on a simple file (a VP8 or VP8L chunk alone) and an extended one (VP8X first).
+fn void facts(ref Run run) {
+    factsAre(run: ref run, name: "a lossy WebP's size, and no alpha, profile or animation", w: riff(chunks: lossy(width: 6, height: 4)),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossless WebP's size, and no alpha where its bit is clear",
+             w: riff(chunks: lossless(width: 6, height: 4, alpha: false)),
+             want: "6x4 extended false lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossless WebP has alpha where its bit is set", w: riff(chunks: lossless(width: 6, height: 4, alpha: true)),
+             want: "6x4 extended false lossy false lossless true alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossless WebP 16,384 wide, its width's 14 bits all set", w: riff(chunks: lossless(width: 16384, height: 1, alpha: false)),
+             want: "16384x1 extended false lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossless WebP 16,384 tall, its height's 14 bits all set", w: riff(chunks: lossless(width: 1, height: 16384, alpha: false)),
+             want: "1x16384 extended false lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossless WebP 300 by 7,000, its height across three bytes", w: riff(chunks: lossless(width: 300, height: 7000, alpha: true)),
+             want: "300x7000 extended false lossy false lossless true alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossy WebP's width and height leave out their scale's two bits",
+             w: riff(chunks: chunk(tag: "VP8 ", payload: vp8(width: 0xC006, height: 0x4004))),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a lossy WebP 16,383 by 16,383, the most 14 bits hold", w: riff(chunks: lossy(width: 16383, height: 16383)),
+             want: "16383x16383 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an extended lossy WebP with an ALPH chunk and the alpha flag has alpha",
+             w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: cat(a: alph(), b: lossy(width: 6, height: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ALPH chunk without the alpha flag gives no alpha, as the demuxer drops it",
+             w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: alph(), b: lossy(width: 6, height: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "the alpha flag gives alpha with no ALPH chunk, as the demuxer's flags do",
+             w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: lossy(width: 6, height: 4))),
+             want: "6x4 extended true lossy true lossless false alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an extended lossless WebP's alpha bit without the alpha flag gives no alpha",
+             w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: lossless(width: 6, height: 4, alpha: true))),
+             want: "6x4 extended true lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "the alpha flag gives an extended lossless WebP alpha with its bit clear",
+             w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: lossless(width: 6, height: 4, alpha: false))),
+             want: "6x4 extended true lossy false lossless true alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "the flags' three reserved bytes are not read",
+             w: riff(chunks: cat(a: vp8x(flags: 0xFFFFFF10, width: 6, height: 4), b: lossy(width: 6, height: 4))),
+             want: "6x4 extended true lossy true lossless false alpha true icc false animated false frames 1 plays 0");
+}
+
+// The ICC profile, as the browsers take it: the ICC flag and an ICCP chunk holding some profile, the first, wherever it is.
+fn void profiles(ref Run run) {
+    factsAre(run: ref run, name: "an ICCP chunk and the ICC flag embed a profile",
+             w: riff(chunks: cat(a: vp8x(flags: 0x20, width: 6, height: 4), b: cat(a: other(tag: "ICCP", size: 4), b: lossy(width: 6, height: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc true animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "the ICC flag with no ICCP chunk embeds none, as Firefox ignores it",
+             w: riff(chunks: cat(a: vp8x(flags: 0x20, width: 6, height: 4), b: lossy(width: 6, height: 4))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ICCP chunk without the ICC flag embeds none, as the demuxer keeps no such chunk",
+             w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: other(tag: "ICCP", size: 4), b: lossy(width: 6, height: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an empty ICCP chunk embeds no profile",
+             w: riff(chunks: cat(a: vp8x(flags: 0x20, width: 6, height: 4), b: cat(a: other(tag: "ICCP", size: 0), b: lossy(width: 6, height: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ICCP chunk after the image embeds a profile, as the demuxer finds it there",
+             w: riff(chunks: cat(a: vp8x(flags: 0x20, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: other(tag: "ICCP", size: 4)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc true animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "the first ICCP chunk is the profile, an empty one then a full one embedding none",
+             w: riff(chunks: cat(a: vp8x(flags: 0x20, width: 6, height: 4),
+                                 b: cat(a: other(tag: "ICCP", size: 0), b: cat(a: other(tag: "ICCP", size: 4), b: lossy(width: 6, height: 4))))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+}
+
+// An animation's frames, each an ANMF chunk after an ANIM, counted as the demuxer counts them.
+fn void animations(ref Run run) {
+    DynamicArray<uint8> three = cat(a: anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4)),
+                                    b: cat(a: anmf(x: 2, y: 2, width: 3, height: 2, frame: lossless(width: 3, height: 2, alpha: false)),
+                                           b: anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4))));
+    factsAre(run: ref run, name: "an animation's three frames, lossy and lossless both, and its loop count",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 3), b: three))),
+             want: "6x4 extended true lossy false lossless false alpha false icc false animated true frames 3 plays 3");
+    DynamicArray<uint8> two = cat(a: anmf(x: 0, y: 0, width: 6, height: 4, frame: lossless(width: 6, height: 4, alpha: false)),
+                                  b: anmf(x: 4, y: 2, width: 2, height: 2, frame: lossless(width: 2, height: 2, alpha: true)));
+    factsAre(run: ref run, name: "an animation of lossless frames alone is lossless, its loop count 0 forever, a frame at the canvas's corner",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: two))),
+             want: "6x4 extended true lossy false lossless true alpha false icc false animated true frames 2 plays 0");
+    DynamicArray<uint8> lossyTwo = cat(a: anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4)),
+                                       b: anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4)));
+    factsAre(run: ref run, name: "an animation of lossy frames alone is lossy",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 1), b: lossyTwo))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated true frames 2 plays 1");
+    DynamicArray<uint8> withAlpha = anmf(x: 0, y: 0, width: 6, height: 4, frame: cat(a: alph(), b: lossy(width: 6, height: 4)));
+    factsAre(run: ref run, name: "an animation with the alpha and ICC flags, a profile, and a frame with an ALPH chunk",
+             w: riff(chunks: cat(a: vp8x(flags: 0x32, width: 6, height: 4),
+                                 b: cat(a: other(tag: "ICCP", size: 4), b: cat(a: anim(loops: 1), b: withAlpha)))),
+             want: "6x4 extended true lossy true lossless false alpha true icc true animated true frames 1 plays 1");
+    DynamicArray<uint8> one = anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4));
+    factsAre(run: ref run, name: "a second ANIM is passed over, the first's loop count kept",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 3), b: cat(a: anim(loops: 7), b: one)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated true frames 1 plays 3");
+    DynamicArray<uint8> tiny = anmf(x: 0, y: 0, width: 1, height: 1, frame: lossy(width: 1, height: 1));
+    factsAre(run: ref run, name: "a canvas 16,777,216 wide, the most 24 bits hold, its area under 2^32",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 16777216, height: 255), b: cat(a: anim(loops: 0), b: tiny))),
+             want: "16777216x255 extended true lossy true lossless false alpha false icc false animated true frames 1 plays 0");
+    DynamicArray<uint8> nearly = anmf(x: 0, y: 0, width: 65537, height: 65535, frame: lossy(width: 1, height: 1));
+    factsAre(run: ref run, name: "a canvas and a frame of 2^32 - 1 pixels, 65,537 by 65,535, are read",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 65537, height: 65535), b: cat(a: anim(loops: 0), b: nearly))),
+             want: "65537x65535 extended true lossy true lossless false alpha false icc false animated true frames 1 plays 0");
+    DynamicArray<uint8> trailing = anmf(x: 0, y: 0, width: 6, height: 4, frame: cat(a: lossy(width: 6, height: 4), b: other(tag: "ABCD", size: 2)));
+    factsAre(run: ref run, name: "a chunk after a frame's image inside its ANMF is passed over as the demuxer walks it",
+             w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: trailing))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated true frames 1 plays 0");
+    factsAre(run: ref run, name: "a still image, then an ANIM and an ANMF without the animation flag, is that image",
+             w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: cat(a: anim(loops: 2), b: one)))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+}
+
+// What the read passes over: bytes past the RIFF, and chunks it does not read wherever they may be.
+fn void passes(ref Run run) {
+    DynamicArray<uint8> after = filler(size: 5);
+    factsAre(run: ref run, name: "bytes past the RIFF's size are not read", w: cat(a: riff(chunks: lossy(width: 6, height: 4)), b: after),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an extended file's bytes past its RIFF are not read either",
+             w: cat(a: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: lossy(width: 6, height: 4))), b: after),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "EXIF, XMP and unknown chunks, an odd one padded, are passed over before and after the image",
+             w: riff(chunks: cat(a: vp8x(flags: 0x0C, width: 6, height: 4),
+                                 b: cat(a: other(tag: "EXIF", size: 3), b: cat(a: other(tag: "ABCD", size: 5),
+                                        b: cat(a: lossy(width: 6, height: 4), b: other(tag: "XMP ", size: 2)))))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "a simple file's chunk after its image is passed over",
+             w: riff(chunks: cat(a: lossy(width: 6, height: 4), b: other(tag: "ABCD", size: 3))),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ALPH chunk after a simple file's image gives no alpha, as the demuxer drops it",
+             w: riff(chunks: cat(a: lossy(width: 6, height: 4), b: alph())),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ALPH chunk after a simple lossless image drops the alpha its bit gives, as the demuxer does",
+             w: riff(chunks: cat(a: lossless(width: 6, height: 4, alpha: true), b: alph())),
+             want: "6x4 extended false lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "an ALPH chunk after the image without the alpha flag is dropped, not refused",
+             w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: alph()))),
+             want: "6x4 extended true lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+}
+
+// The RIFF header: its signature, its size, and a file cut short of it.
+fn void riffRefusals(ref Run run) {
+    DynamicArray<uint8> good = riff(chunks: lossy(width: 6, height: 4));
+    refusedAs(run: ref run, name: "an empty file is cut short at its first byte", w: none(), kind: ImageErrorKind::Truncated, at: 0, tag: "");
+    DynamicArray<uint8> ri = bytesOf(text: "RI");
+    refusedAs(run: ref run, name: "RI alone is cut short", w: ri, kind: ImageErrorKind::Truncated, at: 2, tag: "");
+    DynamicArray<uint8> rifx = bytesOf(text: "RIFX");
+    refusedAs(run: ref run, name: "RIFX is no WebP's signature, refused at its X", w: rifx, kind: ImageErrorKind::Signature, at: 3, tag: "");
+    DynamicArray<uint8> xiff = bytesOf(text: "XIFF");
+    refusedAs(run: ref run, name: "a file starting XIFF is refused at its first byte", w: xiff, kind: ImageErrorKind::Signature, at: 0, tag: "");
+    DynamicArray<uint8> sizeOnly = bytesOf(text: "RIFF");
+    sizeOnly.add(item: 20); sizeOnly.add(item: 0);
+    refusedAs(run: ref run, name: "a RIFF cut inside its size is cut short", w: sizeOnly, kind: ImageErrorKind::Truncated, at: 6, tag: "");
+    DynamicArray<uint8> we = bytesOf(text: "RIFF");
+    le(d: ref we, v: 20, bytes: 4);
+    DynamicArray<uint8> weText = bytesOf(text: "WE");
+    we.addAll(items: weText.view());
+    refusedAs(run: ref run, name: "a RIFF cut inside WEBP is cut short", w: we, kind: ImageErrorKind::Truncated, at: 10, tag: "");
+    DynamicArray<uint8> xebp = bytesOf(text: "RIFF");
+    le(d: ref xebp, v: 24, bytes: 4);
+    DynamicArray<uint8> xebpText = bytesOf(text: "XEBP");
+    xebp.addAll(items: xebpText.view());
+    DynamicArray<uint8> xebpChunk = lossy(width: 6, height: 4);
+    xebp.addAll(items: xebpChunk.view());
+    refusedAs(run: ref run, name: "a RIFF of XEBP is no WebP, refused at its X", w: xebp, kind: ImageErrorKind::Signature, at: 8, tag: "");
+    DynamicArray<uint8> webq = bytesOf(text: "RIFF");
+    le(d: ref webq, v: 24, bytes: 4);
+    DynamicArray<uint8> webqText = bytesOf(text: "WEBQ");
+    webq.addAll(items: webqText.view());
+    DynamicArray<uint8> webqChunk = lossy(width: 6, height: 4);
+    webq.addAll(items: webqChunk.view());
+    refusedAs(run: ref run, name: "a RIFF of WEBQ is no WebP, refused at its Q", w: webq, kind: ImageErrorKind::Signature, at: 11, tag: "");
+    refusedAs(run: ref run, name: "a RIFF size of 11, too small for a chunk, is refused at it",
+              w: riffSized(size: 11, chunks: lossy(width: 6, height: 4)), kind: ImageErrorKind::Header, at: 4, tag: "");
+    refusedAs(run: ref run, name: "a RIFF size past libwebp's largest chunk is refused at it",
+              w: riffSized(size: 0xFFFFFFF7, chunks: lossy(width: 6, height: 4)), kind: ImageErrorKind::Header, at: 4, tag: "");
+    refusedAs(run: ref run, name: "a RIFF size of 12, a chunk's header and no more, is read to its chunk",
+              w: riffSized(size: 12, chunks: sized(tag: "VP8 ", size: 0, payload: none())), kind: ImageErrorKind::Header, at: 16, tag: "VP8 ");
+    DynamicArray<uint8> shortFile = copy good;
+    Optional<uint8> dropped = shortFile.pop();
+    refusedAs(run: ref run, name: "a file a byte short of its RIFF's size is cut short at its end", w: shortFile,
+              kind: ImageErrorKind::Truncated, at: 31, tag: "");
+    refusedAs(run: ref run, name: "a RIFF size of 0xFFFFFFF6, libwebp's largest chunk, on a small file is cut short",
+              w: riffSized(size: 0xFFFFFFF6, chunks: lossy(width: 6, height: 4)), kind: ImageErrorKind::Truncated, at: 32, tag: "");
+}
+
+// The chunks: the first, each one's size, and their order, as the demuxer holds them.
+fn void chunkRefusals(ref Run run) {
+    refusedAs(run: ref run, name: "an ALPH chunk first is refused there", w: riff(chunks: cat(a: alph(), b: lossy(width: 6, height: 4))),
+              kind: ImageErrorKind::ChunkOrder, at: 12, tag: "ALPH");
+    refusedAs(run: ref run, name: "an unknown chunk first is refused there", w: riff(chunks: cat(a: other(tag: "ABCD", size: 2), b: lossy(width: 6, height: 4))),
+              kind: ImageErrorKind::ChunkOrder, at: 12, tag: "ABCD");
+    refusedAs(run: ref run, name: "a simple file's image whose size passes the RIFF is refused at its size",
+              w: riff(chunks: sized(tag: "VP8 ", size: 100, payload: vp8(width: 6, height: 4))), kind: ImageErrorKind::Header, at: 16, tag: "VP8 ");
+    DynamicArray<uint8> stray = filler(size: 3);
+    refusedAs(run: ref run, name: "three bytes left in a simple file's RIFF after its image are refused there",
+              w: riff(chunks: cat(a: lossy(width: 6, height: 4), b: stray)), kind: ImageErrorKind::Header, at: 32, tag: "");
+    refusedAs(run: ref run, name: "a VP8X alone has no image, refused at the RIFF's end",
+              w: riff(chunks: vp8x(flags: 0, width: 6, height: 4)), kind: ImageErrorKind::ChunkOrder, at: 30, tag: "");
+    refusedAs(run: ref run, name: "three bytes after a VP8X are refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: stray)), kind: ImageErrorKind::Header, at: 30, tag: "");
+    refusedAs(run: ref run, name: "an extended file's chunk whose size passes the RIFF is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: sized(tag: "ABCD", size: 1000, payload: filler(size: 2)))),
+              kind: ImageErrorKind::Header, at: 34, tag: "ABCD");
+    refusedAs(run: ref run, name: "an odd chunk's pad passing the RIFF is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: sized(tag: "ABCD", size: 1, payload: filler(size: 1))))),
+              kind: ImageErrorKind::Header, at: 54, tag: "ABCD");
+    refusedAs(run: ref run, name: "three bytes left in an extended file's RIFF after its image are refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: stray))),
+              kind: ImageErrorKind::Header, at: 50, tag: "");
+    refusedAs(run: ref run, name: "a second VP8X is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: vp8x(flags: 0, width: 6, height: 4), b: lossy(width: 6, height: 4)))),
+              kind: ImageErrorKind::ChunkOrder, at: 30, tag: "VP8X");
+    refusedAs(run: ref run, name: "a second still image is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: lossy(width: 6, height: 4)))),
+              kind: ImageErrorKind::ChunkOrder, at: 50, tag: "VP8 ");
+    refusedAs(run: ref run, name: "an ALPH chunk before a lossless image is refused at the image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: cat(a: alph(), b: lossless(width: 6, height: 4, alpha: false)))),
+              kind: ImageErrorKind::ChunkOrder, at: 42, tag: "VP8L");
+    refusedAs(run: ref run, name: "with the alpha flag, an ALPH chunk after its image is refused at the ALPH",
+              w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: cat(a: lossy(width: 6, height: 4), b: alph()))),
+              kind: ImageErrorKind::ChunkOrder, at: 50, tag: "ALPH");
+    refusedAs(run: ref run, name: "a second ALPH chunk before the image is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: cat(a: alph(), b: cat(a: alph(), b: lossy(width: 6, height: 4))))),
+              kind: ImageErrorKind::ChunkOrder, at: 42, tag: "ALPH");
+    refusedAs(run: ref run, name: "an ALPH chunk with no image after it is refused where the image should be",
+              w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: cat(a: alph(), b: other(tag: "ABCD", size: 2)))),
+              kind: ImageErrorKind::ChunkOrder, at: 42, tag: "ABCD");
+    refusedAs(run: ref run, name: "an ALPH chunk at the RIFF's end is refused there, with no image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x10, width: 6, height: 4), b: alph())),
+              kind: ImageErrorKind::ChunkOrder, at: 42, tag: "");
+    refusedAs(run: ref run, name: "a still image whose size is not the canvas's is refused at it",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: lossy(width: 7, height: 4))),
+              kind: ImageErrorKind::Header, at: 30, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a still image a row short of the canvas is refused at it",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: lossless(width: 6, height: 3, alpha: false))),
+              kind: ImageErrorKind::Header, at: 30, tag: "VP8L");
+}
+
+// An animation's chunks: ANIM before its frames, no still image among them, each frame on the canvas, and some frame.
+fn void animationRefusals(ref Run run) {
+    DynamicArray<uint8> one = anmf(x: 0, y: 0, width: 6, height: 4, frame: lossy(width: 6, height: 4));
+    refusedAs(run: ref run, name: "an ANMF before any ANIM is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: one)), kind: ImageErrorKind::ChunkOrder, at: 30, tag: "ANMF");
+    refusedAs(run: ref run, name: "a still image with the animation flag, before any ANIM, is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: lossy(width: 6, height: 4))),
+              kind: ImageErrorKind::ChunkOrder, at: 30, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a still image in an animation is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: lossy(width: 6, height: 4)))),
+              kind: ImageErrorKind::ChunkOrder, at: 44, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a still image after an ANIM without the animation flag is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: anim(loops: 0), b: lossy(width: 6, height: 4)))),
+              kind: ImageErrorKind::ChunkOrder, at: 44, tag: "VP8 ");
+    refusedAs(run: ref run, name: "an ALPH chunk outside a frame in an animation is refused there",
+              w: riff(chunks: cat(a: vp8x(flags: 0x12, width: 6, height: 4), b: cat(a: anim(loops: 0), b: cat(a: alph(), b: one)))),
+              kind: ImageErrorKind::ChunkOrder, at: 44, tag: "ALPH");
+    refusedAs(run: ref run, name: "an animation with no frame is refused at the RIFF's end",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: anim(loops: 0))), kind: ImageErrorKind::ChunkOrder, at: 44, tag: "");
+    refusedAs(run: ref run, name: "frames without the animation flag are no frames, refused at the RIFF's end",
+              w: riff(chunks: cat(a: vp8x(flags: 0, width: 6, height: 4), b: cat(a: anim(loops: 0), b: one))),
+              kind: ImageErrorKind::ChunkOrder, at: 88, tag: "");
+    refusedAs(run: ref run, name: "an ANIM of 4 bytes, short of its 6, is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: sized(tag: "ANIM", size: 4, payload: filler(size: 4)), b: one))),
+              kind: ImageErrorKind::Header, at: 34, tag: "ANIM");
+    refusedAs(run: ref run, name: "an ANMF of 14 bytes, short of its 16, is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: sized(tag: "ANMF", size: 14, payload: filler(size: 14))))),
+              kind: ImageErrorKind::Header, at: 48, tag: "ANMF");
+    DynamicArray<uint8> big = anmf(x: 0, y: 0, width: 65536, height: 65536, frame: lossy(width: 6, height: 4));
+    refusedAs(run: ref run, name: "an ANMF whose own width and height make 2^32 pixels is refused at its width",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: big))),
+              kind: ImageErrorKind::Header, at: 58, tag: "ANMF");
+    DynamicArray<uint8> empty = sized(tag: "ANMF", size: 16, payload: anmfHead(x: 0, y: 0, width: 6, height: 4));
+    refusedAs(run: ref run, name: "an ANMF whose frame's chunks pass its own size is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: cat(a: empty, b: lossy(width: 6, height: 4))))),
+              kind: ImageErrorKind::Header, at: 48, tag: "ANMF");
+    refusedAs(run: ref run, name: "an ANMF with nothing in it at the RIFF's end is refused there, with no image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: empty))),
+              kind: ImageErrorKind::ChunkOrder, at: 68, tag: "");
+    DynamicArray<uint8> overrun = sized(tag: "ANMF", size: 24, payload: cat(a: anmfHead(x: 0, y: 0, width: 6, height: 4), b: lossy(width: 6, height: 4)));
+    refusedAs(run: ref run, name: "an ANMF whose frame's image passes it by 12 bytes is refused at its size",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: overrun))),
+              kind: ImageErrorKind::Header, at: 48, tag: "ANMF");
+    DynamicArray<uint8> stray = filler(size: 3);
+    refusedAs(run: ref run, name: "an ANMF with nothing in it and three bytes after is refused at them",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: cat(a: empty, b: stray)))),
+              kind: ImageErrorKind::Header, at: 68, tag: "");
+    DynamicArray<uint8> inner = anmf(x: 0, y: 0, width: 6, height: 4, frame: cat(a: lossy(width: 6, height: 4), b: vp8x(flags: 0, width: 6, height: 4)));
+    refusedAs(run: ref run, name: "a VP8X inside an ANMF after its image is refused there, as the demuxer walks on from the image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: inner))),
+              kind: ImageErrorKind::ChunkOrder, at: 88, tag: "VP8X");
+    DynamicArray<uint8> noImage = anmf(x: 0, y: 0, width: 6, height: 4, frame: other(tag: "ABCD", size: 2));
+    refusedAs(run: ref run, name: "an ANMF with no image is refused where its image should be",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: noImage))),
+              kind: ImageErrorKind::ChunkOrder, at: 68, tag: "ABCD");
+    DynamicArray<uint8> late = anmf(x: 0, y: 0, width: 6, height: 4, frame: cat(a: lossy(width: 6, height: 4), b: alph()));
+    refusedAs(run: ref run, name: "a frame's ALPH chunk after its image is refused at the ALPH",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: late))),
+              kind: ImageErrorKind::ChunkOrder, at: 88, tag: "ALPH");
+    DynamicArray<uint8> wide = anmf(x: 2, y: 0, width: 5, height: 4, frame: lossy(width: 5, height: 4));
+    refusedAs(run: ref run, name: "a frame a pixel past the canvas's right edge is refused at its image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: wide))),
+              kind: ImageErrorKind::Header, at: 68, tag: "VP8 ");
+    DynamicArray<uint8> low = anmf(x: 0, y: 2, width: 6, height: 4, frame: lossless(width: 6, height: 3, alpha: false));
+    refusedAs(run: ref run, name: "a frame passing the canvas's bottom edge is refused at its image",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: low))),
+              kind: ImageErrorKind::Header, at: 68, tag: "VP8L");
+    DynamicArray<uint8> broken = anmf(x: 0, y: 0, width: 6, height: 4, frame: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x31, width: 6, height: 4)));
+    refusedAs(run: ref run, name: "a frame's broken VP8 header is refused at it",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 6, height: 4), b: cat(a: anim(loops: 0), b: cat(a: one, b: broken)))),
+              kind: ImageErrorKind::Header, at: 120, tag: "VP8 ");
+}
+
+// The VP8X chunk: its size, its reserved flags and its canvas.
+fn void vp8xRefusals(ref Run run) {
+    refusedAs(run: ref run, name: "VP8X flags' reserved bit 0 is refused, as the demuxer refuses it",
+              w: riff(chunks: cat(a: vp8x(flags: 0x01, width: 6, height: 4), b: lossy(width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8X");
+    refusedAs(run: ref run, name: "VP8X flags' reserved bit 6 is refused",
+              w: riff(chunks: cat(a: vp8x(flags: 0x40, width: 6, height: 4), b: lossy(width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8X");
+    refusedAs(run: ref run, name: "VP8X flags' reserved bit 7 is refused",
+              w: riff(chunks: cat(a: vp8x(flags: 0x80, width: 6, height: 4), b: lossy(width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8X");
+    DynamicArray<uint8> tiny = anmf(x: 0, y: 0, width: 1, height: 1, frame: lossy(width: 1, height: 1));
+    refusedAs(run: ref run, name: "a canvas of 2^32 pixels is refused at its width",
+              w: riff(chunks: cat(a: vp8x(flags: 0x02, width: 65536, height: 65536), b: cat(a: anim(loops: 0), b: tiny))),
+              kind: ImageErrorKind::Header, at: 24, tag: "VP8X");
+    DynamicArray<uint8> cut = sized(tag: "VP8X", size: 10, payload: filler(size: 4));
+    refusedAs(run: ref run, name: "a VP8X whose 10 bytes pass the RIFF is refused at its size", w: riff(chunks: cut),
+              kind: ImageErrorKind::Header, at: 16, tag: "VP8X");
+}
+
+// The one place the read is stricter than the demuxer, as WebPGetFeatures and WebPDecode are: a VP8X of any size but
+// 10, which Chrome refuses through WebPGetFeatures for a still image with no alpha.
+fn void stricter(ref Run run) {
+    refusedAs(run: ref run, name: "a VP8X of 12 bytes is refused at its size",
+              w: riff(chunks: cat(a: chunk(tag: "VP8X", payload: filler(size: 12)), b: lossy(width: 6, height: 4))),
+              kind: ImageErrorKind::Header, at: 16, tag: "VP8X");
+    refusedAs(run: ref run, name: "a VP8X of 9 bytes is refused at its size",
+              w: riff(chunks: cat(a: sized(tag: "VP8X", size: 9, payload: filler(size: 10)), b: lossy(width: 6, height: 4))),
+              kind: ImageErrorKind::Header, at: 16, tag: "VP8X");
+}
+
+// Each frame's bitstream header, as VP8GetInfo and VP8LGetInfo read it: a simple file's image at byte 20.
+fn void bitstreamRefusals(ref Run run) {
+    for (isize i = 0; i < 3; i = i + 1) {
+        DynamicArray<uint8> code = vp8(width: 6, height: 4);
+        code[3 + i] = code[3 + i] ^ 0x40;
+        refusedAs(run: ref run, name: "a VP8 frame whose start code has a byte wrong is refused at the code", w: riff(chunks: chunk(tag: "VP8 ", payload: code)),
+                  kind: ImageErrorKind::Header, at: 23, tag: "VP8 ");
+    }
+    refusedAs(run: ref run, name: "a VP8 frame that is no key frame is refused at its tag",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x31, width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a VP8 frame of profile 4 is refused at its tag",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x38, width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8 ");
+    factsAre(run: ref run, name: "a VP8 frame of profile 3 is read",
+             w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x36, width: 6, height: 4))),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    refusedAs(run: ref run, name: "a VP8 frame not shown is refused at its tag",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x20, width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a VP8 frame whose first partition is as long as its chunk is refused at its tag",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x190, width: 6, height: 4))), kind: ImageErrorKind::Header, at: 20, tag: "VP8 ");
+    factsAre(run: ref run, name: "a VP8 frame whose first partition is a byte shorter than its chunk is read",
+             w: riff(chunks: chunk(tag: "VP8 ", payload: vp8Tagged(tag: 0x170, width: 6, height: 4))),
+             want: "6x4 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    refusedAs(run: ref run, name: "a VP8 frame 0 wide is refused at its width",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8(width: 0xC000, height: 4))), kind: ImageErrorKind::Header, at: 26, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a VP8 frame 0 tall is refused at its height",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: vp8(width: 6, height: 0))), kind: ImageErrorKind::Header, at: 28, tag: "VP8 ");
+    refusedAs(run: ref run, name: "a VP8 chunk of 8 bytes, short of its frame header's 10, is refused at its size",
+              w: riff(chunks: chunk(tag: "VP8 ", payload: filler(size: 8))), kind: ImageErrorKind::Header, at: 16, tag: "VP8 ");
+    DynamicArray<uint8> magic = vp8lVersioned(width: 6, height: 4, alpha: false, version: 0);
+    magic[0] = 0x2e;
+    refusedAs(run: ref run, name: "a VP8L image without its 0x2f is refused at it", w: riff(chunks: chunk(tag: "VP8L", payload: magic)),
+              kind: ImageErrorKind::Header, at: 20, tag: "VP8L");
+    refusedAs(run: ref run, name: "a VP8L image of version 1 is refused at its version",
+              w: riff(chunks: chunk(tag: "VP8L", payload: vp8lVersioned(width: 6, height: 4, alpha: false, version: 1))),
+              kind: ImageErrorKind::Header, at: 24, tag: "VP8L");
+    refusedAs(run: ref run, name: "a VP8L image of version 4 is refused at its version",
+              w: riff(chunks: chunk(tag: "VP8L", payload: vp8lVersioned(width: 6, height: 4, alpha: false, version: 4))),
+              kind: ImageErrorKind::Header, at: 24, tag: "VP8L");
+    refusedAs(run: ref run, name: "a VP8L chunk of 4 bytes, short of its header, is refused at its size",
+              w: riff(chunks: chunk(tag: "VP8L", payload: filler(size: 4))), kind: ImageErrorKind::Header, at: 16, tag: "VP8L");
+}
+
+fn uint8 nibble(uint8 c) { return c <= 57 ? c - 48 : c - 87; }
+
+fn DynamicArray<uint8> fromHex(const ref string hex) {
+    DynamicArray<uint8> d = DynamicArray.empty();
+    isize n = hex.length();
+    for (isize i = 0; i + 1 < n; i = i + 2) { d.add(item: (nibble(c: hex[i]) << 4) | nibble(c: hex[i + 1])); }
+    return give d;
+}
+
+// glTF-Validator's own WebP files (test/ext/EXT_texture_webp/data/image/ at 40a561d, Apache-2.0), byte for byte.
+fn DynamicArray<uint8> vp8Red() {
+    return fromHex(hex: "52494646a4000000574542505650382098000000900b009d012a000180003e91469e4b25a3a2a1a5c800b01209696ee175f9"
+        + "70000a8dc54e5e0a72d259d92ddc05b3c916d7fbc307d19214f79f68f9b571f03de7da3e6d5cdb7b79f68f9b5738ab92e8f9"
+        + "b5738d125cd38d129ef3ed1dfc3830515aae719b8000feff0d61ffff01baf8b6997fffdce07fdce07fdce07f1b2e3362f19d"
+        + "7178ceb8bc675c3105a15e38631af08518bbb0800000");
+}
+
+fn DynamicArray<uint8> vp8lRed() {
+    return fromHex(hex: "524946461c000000574542505650384c0f0000002fffc01f000710fd8ffe0722a2ff0100");
+}
+
+fn DynamicArray<uint8> vp8lRedTransparent() {
+    return fromHex(hex: "524946461c000000574542505650384c0f0000002fffc01f100710fd8f020622a2ff0100");
+}
+
+fn DynamicArray<uint8> vp8xRedTransparent() {
+    return fromHex(hex: "52494646c800000057454250565038580a00000010000000ff00007f0000414c50480a000000010750c088084444ff035650"
+        + "382098000000900b009d012a000180003e91469e4b25a3a2a1a5c800b01209696ee175f970000a8dc54e5e0a72d259d92ddc"
+        + "05b3c916d7fbc307d19214f79f68f9b571f03de7da3e6d5cdb7b79f68f9b5738ab92e8f9b5738d125cd38d129ef3ed1dfc38"
+        + "30515aae719b8000feff0d61ffff01baf8b6997fffdce07fdce07fdce07f1b2e3362f19d7178ceb8bc675c3105a15e38631a"
+        + "f08518bbb0800000");
+}
+
+// Three files libwebp 1.3.2's encoder made through Pillow 10.2.0 on kyoten's Linux box, read back by Pillow through
+// libwebp's demuxer: a 5 by 3 lossy image with alpha (RGBA), VP8X, ALPH and VP8; a 7 by 2 lossy one (RGB) with a 20-byte
+// profile, VP8X, ICCP and VP8; and a 6 by 4 animation (RGB) of 3 lossless frames looping twice, with the same profile,
+// VP8X, ICCP, ANIM and three ANMF. The profile is 0 to 19, which libwebp carries unread.
+fn DynamicArray<uint8> lossyAlpha() {
+    return fromHex(hex: "524946465800000057454250565038580a00000010000000040000020000414c50480a000000010750c088084444ff035650"
+        + "3820280000009001009d012a0500030002c04c25a00274ba00039800feed4ddebbc5a51affe7a67f5b7f1ff8c800");
+}
+
+fn DynamicArray<uint8> lossyIcc() {
+    return fromHex(hex: "524946466800000057454250565038580a000000200000000600000100004943435014000000000102030405060708090a0b"
+        + "0c0d0e0f10111213565038202e000000f001009d012a0700020002c04c25a00274ba01f80000620000ecf32bf9bffc2adc31"
+        + "0cd57ff3b06c4bb5e0000000");
+}
+
+fn DynamicArray<uint8> anim3() {
+    return fromHex(hex: "52494646d000000057454250565038580a000000220000000500000300004943435014000000000102030405060708090a0b"
+        + "0c0d0e0f10111213414e494d06000000000000000200414e4d4628000000000000000000050000030000640000025650384c"
+        + "0f0000002f05c000000710fd8ffe0722a2ff0100414e4d4628000000000000000000050000030000c80000005650384c0f00"
+        + "00002f05c0000007d0ff88fe0722a2ff0100414e4d46280000000000000000000500000300002c0100005650384c0f000000"
+        + "2f05c000000710d1fffe0722a2ff0100");
+}
+
+// glTF-Validator gives its four as 256 by 128 at 8 bits, rgb, rgb, rgba and rgba (valid.gltf.report.json's images 0 to
+// 3), and sRGB, which this read never assumes (AGENTS.image.md § Decided, 6).
+fn void validatorsOwn(ref Run run) {
+    factsAre(run: ref run, name: "glTF-Validator's VP8_red.webp", w: vp8Red(),
+             want: "256x128 extended false lossy true lossless false alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "glTF-Validator's VP8L_red.webp", w: vp8lRed(),
+             want: "256x128 extended false lossy false lossless true alpha false icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "glTF-Validator's VP8L_red_transparent.webp", w: vp8lRedTransparent(),
+             want: "256x128 extended false lossy false lossless true alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "glTF-Validator's VP8X_red_transparent.webp", w: vp8xRedTransparent(),
+             want: "256x128 extended true lossy true lossless false alpha true icc false animated false frames 1 plays 0");
+}
+
+fn void libwebpsOwn(ref Run run) {
+    factsAre(run: ref run, name: "libwebp's 5 by 3 lossy image with alpha", w: lossyAlpha(),
+             want: "5x3 extended true lossy true lossless false alpha true icc false animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "libwebp's 7 by 2 lossy image with a profile", w: lossyIcc(),
+             want: "7x2 extended true lossy true lossless false alpha false icc true animated false frames 1 plays 0");
+    factsAre(run: ref run, name: "libwebp's 6 by 4 animation of three lossless frames, looping twice, with a profile", w: anim3(),
+             want: "6x4 extended true lossy false lossless true alpha false icc true animated true frames 3 plays 2");
+}
+
+// An info's facts in one line.
+fn string infoOf(const ref DynamicArray<uint8> w) {
+    Result<ImageInfo, ImageError> r = readHeader(bytes: w.view(), options: DecodeOptions.defaults());
+    return match (r) {
+        case Ok(value: i): {
+            string n = i.format().name();
+            string mime = i.format().mimeType();
+            bool webp = i.format() == ImageFormat::WebP;
+            isize wd = i.width(); isize h = i.height(); isize c = i.channels(); isize b = i.bitDepth();
+            bool a = i.hasAlpha(); bool sq = i.squarePixels(); isize f = i.frames();
+            bool u = i.colorSpace().primaries == Primaries::Unspecified && i.colorSpace().transfer == Transfer::Unspecified;
+            bool icc = i.colorSpace().primaries == Primaries::IccProfile && i.colorSpace().transfer == Transfer::IccProfile;
+            := "${n} ${mime} ${webp} ${wd}x${h} channels ${c} bits ${b} alpha ${a} square ${sq} frames ${f} unspecified ${u} icc ${icc}";
+        }
+        case Err(error: e): { string m = e.message(); := "refused (${m})"; }
+    };
+}
+
+fn void infoIs(ref Run run, const ref string name, const ref DynamicArray<uint8> w, const ref string want) {
+    string got = infoOf(w: w);
+    expect(run: ref run, name: name, held: got == want, why: got);
+}
+
+// The same files read as any format: a WebP's info.
+fn void asAny(ref Run run) {
+    infoIs(run: ref run, name: "a lossy WebP's info: its format, its size, colour as 3 channels at 8 bits, no alpha, its colour unspecified",
+           w: riff(chunks: lossy(width: 6, height: 4)),
+           want: "WebP image/webp true 6x4 channels 3 bits 8 alpha false square true frames 1 unspecified true icc false");
+    infoIs(run: ref run, name: "a WebP with alpha is 4 channels", w: riff(chunks: lossless(width: 6, height: 4, alpha: true)),
+           want: "WebP image/webp true 6x4 channels 4 bits 8 alpha true square true frames 1 unspecified true icc false");
+    infoIs(run: ref run, name: "a WebP's embedded profile is its colour space, and its animation's frames are its frames", w: anim3(),
+           want: "WebP image/webp true 6x4 channels 3 bits 8 alpha false square true frames 3 unspecified false icc true");
+    infoIs(run: ref run, name: "glTF-Validator's VP8X_red_transparent.webp's info", w: vp8xRedTransparent(),
+           want: "WebP image/webp true 256x128 channels 4 bits 8 alpha true square true frames 1 unspecified true icc false");
+    DynamicArray<uint8> r = bytesOf(text: "R");
+    infoIs(run: ref run, name: "an R alone is WebP's, cut short", w: r, want: "refused (truncated at byte 1)");
+    infoIs(run: ref run, name: "a WebP's refusal is WebP's header read's, its kind, byte and chunk",
+           w: riff(chunks: cat(a: chunk(tag: "VP8X", payload: filler(size: 12)), b: lossy(width: 6, height: 4))),
+           want: "refused (header in VP8X at byte 16)");
+    infoIs(run: ref run, name: "a refusal in a VP8 chunk names it", w: riff(chunks: chunk(tag: "VP8 ", payload: vp8(width: 6, height: 0))),
+           want: "refused (header in VP8  at byte 28)");
+}
+
+// Every single-bit flip and every cut of a file, read or refused, and never a trap: the PNG sweep's promise
+// (AGENTS.image.md § Decided, 2).
+fn void flipsAndCutsOf(ref Run run, const ref string name, const ref DynamicArray<uint8> file) {
+    DynamicArray<uint8> w = copy file;
+    isize n = w.length();
+    isize read = 0;
+    isize refusedCount = 0;
+    for (isize at = 0; at < n; at = at + 1) {
+        for (int32 bit = 0; bit < 8; bit = bit + 1) {
+            uint8 mask = truncate<uint8>(1 << bit);
+            w[at] = w[at] ^ mask;
+            Result<WebPHeader, ImageError> r = readWebpHeader(bytes: w.view());
+            if (r.isOk()) { read = read + 1; } else { refusedCount = refusedCount + 1; }
+            w[at] = w[at] ^ mask;
+        }
+    }
+    for (isize length = 0; length <= n; length = length + 1) {
+        DynamicArray<uint8> part = DynamicArray.empty();
+        for (isize i = 0; i < length; i = i + 1) { part.add(item: w[i]); }
+        Result<WebPHeader, ImageError> r = readWebpHeader(bytes: part.view());
+        if (r.isOk()) { read = read + 1; } else { refusedCount = refusedCount + 1; }
+    }
+    isize want = n * 8 + n + 1;
+    expect(run: ref run, name: name, held: read + refusedCount == want && read > 0 && refusedCount > 0,
+           why: "${read} read and ${refusedCount} refused of ${want}");
+}
+
+fn void flipsAndCuts(ref Run run) {
+    flipsAndCutsOf(run: ref run, name: "every flip and cut of libwebp's animation is read or refused", file: anim3());
+    flipsAndCutsOf(run: ref run, name: "every flip and cut of glTF-Validator's VP8X_red_transparent.webp is read or refused", file: vp8xRedTransparent());
+    flipsAndCutsOf(run: ref run, name: "every flip and cut of glTF-Validator's VP8L_red.webp is read or refused", file: vp8lRed());
+}
+
+fn void webpHeaderCases(ref Run run) {
+    facts(run: ref run);
+    profiles(run: ref run);
+    animations(run: ref run);
+    passes(run: ref run);
+    riffRefusals(run: ref run);
+    chunkRefusals(run: ref run);
+    animationRefusals(run: ref run);
+    vp8xRefusals(run: ref run);
+    stricter(run: ref run);
+    bitstreamRefusals(run: ref run);
+    validatorsOwn(run: ref run);
+    libwebpsOwn(run: ref run);
+    asAny(run: ref run);
+    flipsAndCuts(run: ref run);
+}

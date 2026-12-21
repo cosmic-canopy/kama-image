@@ -13,7 +13,9 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **its header** (IMG-14's first part, 2026-12-20, kama 0.9.1165): read to its first `IDAT` with no pixel decoded,
   through the parse the decode reads its header by, and given as the `ImageInfo` that `image::header::readHeader`
   gives for any format;
-- **JPEG's header** (IMG-14's second part): read to its frame header, as libjpeg-turbo refuses it there.
+- **JPEG's header** (IMG-14's second part): read to its frame header, as libjpeg-turbo refuses it there;
+- **WebP's header** (IMG-14's third part, 2026-12-20): read as libwebp's demuxer reads it, each frame's bitstream
+  header with it, as Chrome and Firefox refuse it.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -101,8 +103,9 @@ samples row by row from the top, four channels interleaved where the format has 
 ## Errors
 
 `ImageError` (`implements Error`) is a value: `kind()`, `at()` (the byte of the file it failed at, -1 when it is no one
-byte's) and `chunk()` (the chunk's type as PNG stores it, 0 for none; `chunkCode(text: "IDAT")` gives the number).
-`message()` names all three: "chunk CRC in IDAT at byte 57".
+byte's) and `chunk()` (the chunk's type as PNG stores it, a WebP chunk's the same way, 0 for none;
+`chunkCode(text: "IDAT")` gives the number). `message()` names all three: "chunk CRC in IDAT at byte 57", "header in
+VP8X at byte 16".
 
 `ImageErrorKind` (`@nonExhaustive`): `Signature`, `Truncated`, `ChunkType`, `ChunkCrc`, `ChunkOrder`, `Header`,
 `Palette`, `Data`, `DataChecksum`, `Limit`, `Unsupported`, `Samples` and `Metadata`, each with `name()`.
@@ -129,10 +132,11 @@ height maps and masks; any other image decodes as without it. A caller raises or
 first byte and reads that format's header with no pixel decoded, held to `options`' limits as a decode is. It is a
 module of its own, so a program that reads headers imports no decoder.
 
-- **`ImageFormat`** (`@nonExhaustive`): `Png` and `Jpeg`, with `name()` (`"PNG"`, `"JPEG"`) and `mimeType()`
-  (`"image/png"`, `"image/jpeg"`). A first byte of 137 is read as a PNG, and of `0xFF` as a JPEG.
+- **`ImageFormat`** (`@nonExhaustive`): `Png`, `Jpeg` and `WebP`, with `name()` (`"PNG"`, `"JPEG"`, `"WebP"`) and
+  `mimeType()` (`"image/png"`, `"image/jpeg"`, `"image/webp"`). A first byte of 137 is read as a PNG, of `0xFF` as a
+  JPEG, and of `R` (`0x52`) as a WebP.
 - **`ImageInfo`**, a value, built with `ImageInfo.make(…)` from a format's own header (`PngHeader.info()`,
-  `JpegHeader.info()`):
+  `JpegHeader.info()`, `WebPHeader.info()`):
   - `format()`, `width()` and `height()`;
   - `channels()`, 1 to 4 with the alpha counted: grey 1, grey with alpha 2, colour 3, colour with alpha 4, whether the
     alpha is stored or a key's (a PNG's `tRNS`), a palette's entries counting as colour, and a JPEG's four components
@@ -257,6 +261,41 @@ no pixel. Nothing it reads allocates with the file, so it takes no options.
   marker, and a segment's length below 2. glTF-Validator refuses both. And 2 or 5 to 10 components, which
   libjpeg-turbo reads with no colour model, are refused as stb_image refuses them.
 
+## WebP's header
+
+`image::webp::readHeader(bytes:) -> Result<WebPHeader, ImageError>` reads a WebP as libwebp's demuxer reads it, which
+Chrome and Firefox read WebP through, and each frame's bitstream header as the demuxer has `WebPGetFeatures` read it
+(libwebp at `8d94efee91`: `src/demux/demux.c`, `src/dec/webp_dec.c`, `vp8_dec.c` and `vp8l_dec.c`). It decodes no
+pixel and takes no options. The file is the RIFF its header gives: bytes past it are not read. A simple file (a `VP8 ` or
+`VP8L` chunk first) is read to its image, an `ALPH` chunk after it and the chunk after those; an extended one (`VP8X`
+first) is walked to its end by its chunks' headers.
+
+- **`WebPHeader`**, a value:
+  - `width()` and `height()`, the canvas: a `VP8X`'s, or a simple file's image's;
+  - `extended()`, a `VP8X` first; `lossy()` and `lossless()`, every frame `VP8 `, or every frame `VP8L`, so an
+    animation of both is neither;
+  - `hasAlpha()`, the demuxer's: an extended file's alpha flag, whatever its `ALPH` chunks, and a simple file's lossless
+    image's alpha bit, dropped where an `ALPH` chunk follows it, as the demuxer drops it;
+  - `hasIccProfile()`, as the browsers take one: the ICC flag and the first `ICCP` chunk, wherever it is, holding some
+    profile; and `colorSpace()`, then `IccProfile` for both, else unspecified, though RFC 9649 has a reader assume sRGB;
+  - `animated()`, the animation flag; `frames()`, the `ANMF` chunks an animation holds, 1 for a still image; and
+    `plays()`, the first `ANIM`'s loop count, 0 forever and for a still image;
+  - `info()`, its facts as an `ImageInfo`: 3 channels, 4 with alpha, 8 bits, square pixels.
+- **Passed over:** bytes past the RIFF, `EXIF`, `XMP `, unknown chunks and a second `ANIM`, each padded to an even size;
+  and in a file without the animation flag, `ANMF` chunks after a still image, read and not counted.
+- **Refused,** as libwebp's demuxer refuses a file, every error inside a chunk naming that chunk:
+
+  | kind | when |
+  |---|---|
+  | `Signature` | the file does not start `RIFF`, a size, then `WEBP` |
+  | `Truncated` | the file ends before its RIFF header is whole, or before the RIFF's size |
+  | `ChunkOrder` | a first chunk that is not `VP8 `, `VP8L` or `VP8X`; a second `VP8X`, or a second still image; an `ALPH` chunk before a `VP8L`, a second one before an image, or one after its image where it is kept; a still image or an `ALPH` chunk in an animation or after an `ANIM`; an `ANMF` before any `ANIM`; a frame with no image, at the chunk where it should be; and no image, or frames without the animation flag, at the RIFF's end |
+  | `Header` | a RIFF size below 12 or past libwebp's largest chunk; a chunk whose size, padded, passes the RIFF, or bytes too few for a chunk's header left in it; a `VP8X` that is not 10 bytes, a reserved flag set (`0x01`, `0x40`, `0x80`), or a canvas of 2³² pixels or more; an `ANIM` short of 6 bytes, an `ANMF` short of 16, one whose own width and height make 2³² pixels, or one whose frame's chunks pass it; a still image that is not the canvas's size, or a frame past the canvas's edge, at its image; a `VP8 ` frame that is no shown key frame of profile 0 to 3 with its start code, a first partition shorter than its chunk, and a width and a height not 0, or a chunk short of its 10 bytes; a `VP8L` image without its `0x2f`, of a version but 0, or a chunk short of its 5 bytes |
+
+  It is stricter than the demuxer in one place: a `VP8X` of any size but 10, which `WebPGetFeatures` and `WebPDecode`
+  refuse, as Chrome does through `WebPGetFeatures` for a still image with no alpha. The flags' reserved bits are refused
+  as the demuxer refuses them, where RFC 9649 has a reader ignore them.
+
 ## PNG encoding
 
 `image::png::encode(image:, options:) -> Result<DynamicArray<uint8>, ImageError>` writes an image as a PNG file:
@@ -350,6 +389,10 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
+- **WebP's header read** (`tests/src/webp.kama`, on WebPs built chunk by chunk): each fact, the ICC profile, an
+  animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
+  four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files
+  read as any format, and every single-bit flip and every cut of three of them read or refused with no trap.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out
