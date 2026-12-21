@@ -140,6 +140,14 @@ fn void facts(ref Run run) {
         expect(run: ref run, name: name, held: p && t && a && l, why: "progressive ${p}, 12-bit ${t}, arithmetic ${a}, lossless ${l}");
     }
     {
+        string name = "an arithmetic progressive JPEG (SOF10) and an arithmetic lossless one at 16 bits (SOF11)";
+        Optional<JpegHeader> prog = headerOf(run: ref run, name: name, j: jpeg(before: none, sof: 0xCA, data: frame(precision: 12, height: 4, width: 6, count: 3, sampling: 0x11)));
+        Optional<JpegHeader> lossless = headerOf(run: ref run, name: name, j: jpeg(before: none, sof: 0xCB, data: frame(precision: 16, height: 4, width: 6, count: 1, sampling: 0x11)));
+        bool p = match (prog) { case Some(value: h): h.progressive() && h.arithmetic() && !h.lossless() && h.bitDepth() == 12; case None: false; };
+        bool l = match (lossless) { case Some(value: h): h.lossless() && h.arithmetic() && !h.progressive() && h.bitDepth() == 16; case None: false; };
+        expect(run: ref run, name: name, held: p && l, why: "SOF10 ${p}, SOF11 ${l}");
+    }
+    {
         string name = "a JFIF's density, its pixels square at 72 by 72 dpi and not at an aspect of 2 to 1";
         Optional<JpegHeader> dpi = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: jfif(unit: 1, x: 72, y: 72)), count: 3));
         Optional<JpegHeader> wide = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: jfif(unit: 0, x: 2, y: 1)), count: 3));
@@ -150,14 +158,27 @@ fn void facts(ref Run run) {
         expect(run: ref run, name: name, held: d && w && b, why: "72 dpi ${d}, 2 to 1 ${w}, none ${b}");
     }
     {
-        string name = "a JFIF density of 0 says nothing of the pixels' shape, and an APP0 too short for JFIF is not one";
+        string name = "a JFIF density of 0, across or down, says nothing of the pixels' shape, and an APP0 too short for JFIF is not one";
         Optional<JpegHeader> zero = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: jfif(unit: 0, x: 0, y: 1)), count: 3));
+        Optional<JpegHeader> zeroDown = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: jfif(unit: 0, x: 1, y: 0)), count: 3));
         DynamicArray<uint8> shortOne = bytesOf(text: "JFIF");
         shortOne.add(item: 0);
         Optional<JpegHeader> stub = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: shortOne), count: 3));
         bool z = match (zero) { case Some(value: h): h.hasJfif() && h.squarePixels(); case None: false; };
+        bool d = match (zeroDown) { case Some(value: h): h.hasJfif() && h.squarePixels(); case None: false; };
         bool s = match (stub) { case Some(value: h): !h.hasJfif(); case None: false; };
-        expect(run: ref run, name: name, held: z && s, why: "density 0 square ${z}, a short APP0 not JFIF ${s}");
+        expect(run: ref run, name: name, held: z && d && s, why: "0 by 1 square ${z}, 1 by 0 square ${d}, a short APP0 not JFIF ${s}");
+    }
+    {
+        string name = "an APP0 of 13 bytes, a byte short of JFIF's, and JFIF in APP1, are no JFIF";
+        DynamicArray<uint8> full = jfif(unit: 0, x: 2, y: 1);
+        DynamicArray<uint8> thirteen = DynamicArray.empty();
+        for (isize i = 0; i < 13; i = i + 1) { thirteen.add(item: full[i]); }
+        Optional<JpegHeader> shortOne = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE0, data: thirteen), count: 3));
+        Optional<JpegHeader> app1 = headerOf(run: ref run, name: name, j: plain(before: seg(marker: 0xE1, data: full), count: 3));
+        bool s = match (shortOne) { case Some(value: h): h.hasJfif() || !h.squarePixels(); case None: true; };
+        bool a = match (app1) { case Some(value: h): h.hasJfif() || !h.squarePixels(); case None: true; };
+        expect(run: ref run, name: name, held: !s && !a, why: "13 bytes ${s}, in APP1 ${a}");
     }
 }
 
@@ -210,6 +231,24 @@ fn void profiles(ref Run run) {
                why: "missing ${m}, repeated ${t}, numbered 0 ${z}, past its count ${p}, counts differ ${c}, empty ${e}");
     }
     {
+        string name = "no ICC profile where a marker numbered 0, or one past its count, stands beside a whole one";
+        DynamicArray<uint8> whole = seg(marker: 0xE2, data: icc(seq: 1, count: 1, size: 10));
+        Optional<JpegHeader> zero = headerOf(run: ref run, name: name, j: plain(before: joined(first: whole, second: seg(marker: 0xE2, data: icc(seq: 0, count: 1, size: 10))), count: 3));
+        Optional<JpegHeader> past = headerOf(run: ref run, name: name, j: plain(before: joined(first: whole, second: seg(marker: 0xE2, data: icc(seq: 2, count: 1, size: 10))), count: 3));
+        bool z = match (zero) { case Some(value: h): h.hasIccProfile(); case None: true; };
+        bool p = match (past) { case Some(value: h): h.hasIccProfile(); case None: true; };
+        expect(run: ref run, name: name, held: !z && !p, why: "numbered 0 ${z}, past its count ${p}");
+    }
+    {
+        string name = "an ICC_PROFILE APP2 of 13 bytes, its count left out, is none of a profile's, and one after it is read";
+        DynamicArray<uint8> stub = bytesOf(text: "ICC_PROFILE");
+        stub.add(item: 0); stub.add(item: 1);
+        Optional<JpegHeader> got = headerOf(run: ref run, name: name,
+            j: plain(before: joined(first: seg(marker: 0xE2, data: stub), second: seg(marker: 0xE2, data: icc(seq: 1, count: 1, size: 10))), count: 3));
+        bool has = match (got) { case Some(value: h): h.hasIccProfile(); case None: false; };
+        expect(run: ref run, name: name, held: has, why: "no profile");
+    }
+    {
         string name = "an APP2 that is not ICC_PROFILE's, or ICC_PROFILE in another APPn, is no profile";
         DynamicArray<uint8> other = bytesOf(text: "ICC_PROFILE?");
         other.add(item: 1); other.add(item: 1); other.add(item: 9);
@@ -228,7 +267,9 @@ fn void passes(ref Run run) {
         string name = "fill bytes before a marker, RST and TEM markers, and tables, a restart interval and a DNL are passed over";
         DynamicArray<uint8> before = DynamicArray.empty();
         before.add(item: 0xFF); before.add(item: 0xFF); before.add(item: 0xFF);
+        before.add(item: 0xFF); before.add(item: 0xD0);
         before.add(item: 0xFF); before.add(item: 0xD3);
+        before.add(item: 0xFF); before.add(item: 0xD7);
         before.add(item: 0xFF); before.add(item: 0x01);
         DynamicArray<uint8> table = DynamicArray.empty();
         for (isize i = 0; i < 65; i = i + 1) { table.add(item: 1); }
@@ -357,6 +398,10 @@ fn void refusals(ref Run run) {
         refusedAs(run: ref run, name: "a sampling factor of 0 is refused at it", j: zero, kind: ImageErrorKind::Header, at: 13);
         DynamicArray<uint8> five4 = jpeg(before: none, sof: 0xC0, data: frame(precision: 8, height: 4, width: 6, count: 3, sampling: 0x15));
         refusedAs(run: ref run, name: "a sampling factor of 5 is refused at it", j: five4, kind: ImageErrorKind::Header, at: 13);
+        DynamicArray<uint8> across5 = jpeg(before: none, sof: 0xC0, data: frame(precision: 8, height: 4, width: 6, count: 3, sampling: 0x51));
+        refusedAs(run: ref run, name: "a horizontal sampling factor of 5 is refused at it", j: across5, kind: ImageErrorKind::Header, at: 13);
+        DynamicArray<uint8> down0 = jpeg(before: none, sof: 0xC0, data: frame(precision: 8, height: 4, width: 6, count: 3, sampling: 0x10));
+        refusedAs(run: ref run, name: "a vertical sampling factor of 0 is refused at it", j: down0, kind: ImageErrorKind::Header, at: 13);
         DynamicArray<uint8> four = jpeg(before: none, sof: 0xC0, data: frame(precision: 8, height: 4, width: 6, count: 3, sampling: 0x44));
         Result<JpegHeader, ImageError> r = readJpegHeader(bytes: four.view());
         expect(run: ref run, name: "a sampling factor of 4 is read", held: r.isOk(), why: "refused");
@@ -418,6 +463,16 @@ fn void asAny(ref Run run) {
             case Err(error: e): e.message();
         };
         expect(run: ref run, name: name, held: why.isEmpty(), why: why);
+    }
+    {
+        string name = "a 12-bit JPEG's info is 12 bits, and a 16-bit lossless one's 16";
+        DynamicArray<uint8> j12 = jpeg(before: none, sof: 0xC1, data: frame(precision: 12, height: 4, width: 6, count: 3, sampling: 0x11));
+        DynamicArray<uint8> j16 = jpeg(before: none, sof: 0xC3, data: frame(precision: 16, height: 4, width: 6, count: 1, sampling: 0x11));
+        Result<ImageInfo, ImageError> twelve = readHeader(bytes: j12.view(), options: DecodeOptions.defaults());
+        Result<ImageInfo, ImageError> sixteen = readHeader(bytes: j16.view(), options: DecodeOptions.defaults());
+        isize t = match (twelve) { case Ok(value: i): i.bitDepth(); case Err(error: e): -1; };
+        isize x = match (sixteen) { case Ok(value: i): i.bitDepth(); case Err(error: e): -1; };
+        expect(run: ref run, name: name, held: t == 12 && x == 16, why: "12-bit ${t}, 16-bit ${x}");
     }
     {
         string name = "a grey JPEG is 1 channel, a four-component one 3, as stb_image's stbi_info counts it";

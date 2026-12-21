@@ -85,7 +85,7 @@ A later format that vendors one will say so here.
 
 ## Tests
 
-`tests/` is one program, run natively and on the web under node, each in debug and release: 1,933 cases on each, and
+`tests/` is one program, run natively and on the web under node, each in debug and release: 1,940 cases on each, and
 every leg's encoded bytes held to every other's. Natively, the sweep decodes every single-bit flip and every truncation
 of every fixture libpng decodes, 1,323,740 decodes, reads each one's header too, and fails on a trap or where the two
 disagree. The expected answers are written by a script from libpng's own decode, never by hand. `tools/test.sh`, in the
