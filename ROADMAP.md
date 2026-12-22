@@ -34,8 +34,8 @@ WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
 
 | id | item | why |
 |---|---|---|
-| IMG-4 | *Claimed: Linux box, 2026-12-22.* **JPEG**, baseline and progressive (glTF's core images, GFX-2); the browser's decoder on the web, kama's or a vendored one natively | [decided, 3](AGENTS.image.md#decided) |
-| IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2); the vendored transcoder and its licence are its question | [decided, 3](AGENTS.image.md#decided) |
+| IMG-4 | *Claimed: Linux box, 2026-12-22.* **JPEG**, baseline and progressive (glTF's core images, GFX-2): the browser's decoder on the web, and natively kama's, held byte for byte to libjpeg-turbo at the browsers' settings | [decided, 3 and 7](AGENTS.image.md#decided) |
+| IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2): Basis Universal's own transcoder and its Zstandard decoder, vendored, on every leg | [decided, 3 and 8](AGENTS.image.md#decided) |
 | IMG-6 | **Radiance HDR** (GFX-3's lighting from an HDR image) | [decided, 3](AGENTS.image.md#decided) |
 | IMG-7 | **OpenEXR** (GFX-3); its compressions and their licences are its question | [decided, 3](AGENTS.image.md#decided) |
 | IMG-8 | **WebP** (glTF's `EXT_texture_webp`); the browser's decoder on the web | [decided, 3](AGENTS.image.md#decided) |

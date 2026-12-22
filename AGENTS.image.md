@@ -42,7 +42,10 @@ evidence is [RESEARCH.md](RESEARCH.md), its probes in `.scratch/img-probe-*/`. A
 5. **Encoding:** decided (§ Decided, 4).
 
 IMG-14's two questions, the type a header read's facts come in and whether PNG's decode reads its header through it,
-were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are decided (§ Decided, 6).
+were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are decided (§ Decided, 6). IMG-4's and
+IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
+GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
+follows it.
 
 ## Decided
 
@@ -345,6 +348,39 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
      - the facts as a decoded image's `PixelFormat`, which a JPEG's or a KTX2's header cannot say;
      - a header reader beside PNG's decode, sharing its colour code or not: two parsers of the same chunks, whose
        refusals could drift apart.
+7. **Decided on 2026-12-22: JPEG is decoded natively by a decoder written in kama, held byte for byte to
+   libjpeg-turbo at the browsers' settings** (IMG-4's question, asked as `@kama/graphics`' GFX-2 reached its decode).
+   The owner: "Written in kama (Recommended)". The record, with the peers read at source, is kyoten's rendering.md
+   § Decided, 2026-12-22.
+   - **Natively, kama's own decoder,** memory-safe as PNG's, under decision 2: strict, within `DecodeLimits`, never
+     ending the program.
+   - **Its pixels are libjpeg-turbo's RGB output at the settings Chrome and Firefox both set:** `JDCT_ISLOW`, fancy
+     upsampling and block smoothing (Chromium's `jpeg_image_decoder.cc:552-555`, Firefox's `nsJPEGDecoder.cpp:474-478`),
+     so the native leg draws a JPEG as those browsers do. The tests hold it to libjpeg-turbo itself, as PNG's are held
+     to libpng and KTX2's header to libktx. Wuffs' `std/jpeg` (Apache-2.0 OR MIT), which matches libjpeg-turbo byte
+     for byte on valid files, is a reference to read.
+   - **On the web, the browser's decoder** (decision 5), unchanged.
+   - **What libjpeg-turbo reads and the browsers' JPEGs rarely hold** (arithmetic coding, 12-bit, lossless) is asked
+     when the row reaches it.
+   - **Rejected:** libjpeg-turbo vendored (five CVEs in its decoding path since 2020, two rated high, its SIMD built
+     only by NASM); Wuffs vendored (its JPEG only in v0.4's alpha, shipped by no one found); stb_image ("If security is
+     a priority, consider using Wuffs instead").
+8. **Decided on 2026-12-22: Basis Universal's own transcoder is vendored, with its Zstandard decoder, and built on
+   every leg** (IMG-5's question). The owner: "if option 1 is the production best answer yes"; it is what three.js,
+   Godot and Filament ship. The record is kyoten's rendering.md § Decided, 2026-12-22.
+   - **The transcoder:** Basis Universal at `c9891ef`, tag `v2_50_final_snapshot`, Apache-2.0, its NOTICE carried in
+     `THIRD-PARTY-NOTICES.md`; C++17, no exceptions, RTTI or threads; built natively and for wasm, as `@kama/jolt`
+     builds Jolt. v3.0 is a decision of its own once it ships.
+   - **Zstandard:** its bundled `zstddeclib.c` (zstd 1.5.7), taken under BSD-3, since no browser decodes Zstandard.
+   - **The targets WebGPU has no feature for,** PVRTC, ATC and FXT1, are compiled out (`BASISD_SUPPORT_*`).
+   - **The container is this package's:** IMG-14's `Ktx2Header` reads it, and a KTX2 of a plain format, which the
+     transcoder refuses, is read here too.
+   - **Never ending the program:** every size the transcoder would allocate for is held to `DecodeLimits` from the
+     header first, since a failed allocation inside it calls `std::terminate()` (`containers_impl.h:38`).
+   - **A program that imports no KTX2 pays nothing for it** (decision 3). Its web size is measured when it is built.
+   - **Rejected:** libktx (its reader links Basis Universal's encoder, astcenc and a v2.1 fork, and with ETC unpack an
+     Ericsson file under a non-open licence); a transcoder written in kama (about 17,000 to 20,000 lines of bit-exact
+     C++ to port and a Zstandard decoder, before v3.0 moves it again).
 
 ## Where the truth is
 
