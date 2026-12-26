@@ -328,8 +328,9 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   `process_restart` does. Bytes after a segment's coded data, before its restart marker or the marker that ends its
   scan, are read past, as libjpeg-turbo reads them past, warning of them or not as its bit buffer stands
   (`JWRN_EXTRANEOUS_DATA`). A sequential scan's Ss, Se, Ah and Al are read as 0, 63, 0 and 0 whatever they hold, as
-  libjpeg-turbo reads them (`JWRN_NOT_SEQUENTIAL`). Its blocks past the image's edge are decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
-  JFIF APP0 is YCbCr; else the transform of the last Adobe APP14 before the first scan, 0 RGB and 1 YCbCr; else
+  libjpeg-turbo reads them (`JWRN_NOT_SEQUENTIAL`). An arithmetic coder's conditioning (DAC) is passed over by its
+  length, whatever it holds, as Chromium's and Firefox's builds pass it over. Its blocks past the image's edge are decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
+  JFIF APP0 is YCbCr, whatever its version (`JWRN_JFIF_MAJOR`); else the transform of the last Adobe APP14 before the first scan, 0 RGB and 1 YCbCr; else
   component ids `R`, `G` and `B` are RGB and any others YCbCr. A component sampled below the image's own is upsampled as
   libjpeg-turbo's `jinit_upsampler` chooses: fancy (triangle) at twice across, twice down or both, twice across only
   where it is more than 2 samples across, and by repeating at any other whole factor; its edges repeat its first and
@@ -359,7 +360,7 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   |---|---|
   | `Unsupported` | arithmetic coding, a lossless file, 12 bits, four components, a sampling factor that is no whole multiple of a component's, a marker read_markers does not know |
   | `Truncated` | the file ends in a segment, a scan, before a restart marker or before EOI, unless `partial` reads it |
-  | `ChunkType` | a byte that is no marker's where a marker starts |
+  | `ChunkType` | a byte that is no marker's where a marker starts, one after a restart marker past its scan's last MCU among them |
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan of a sequential file whose first scan holds every component (`JERR_EOI_EXPECTED`) |
   | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a Huffman table a scan needs and the file does not define, a DC refinement needing none (`JERR_NO_HUFF_TABLE`) |
   | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |
@@ -373,7 +374,8 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   the scan's header, or after the restart marker before it. That covers a Huffman code no table matches, a
   refinement's coefficient of a size other than 1, and a DC coefficient past int's range. A reader's look-ahead stands
   past the fault, so the byte it reached says nothing of where the fault is. A scan that needs bits past its marker,
-  and a marker other than the restart marker due, are at that marker's 0xFF. A file that ends first is at its length.
+  and a marker other than the restart marker due, are at that marker's own 0xFF, the last where fill bytes stand before
+  it. A file that ends first is at its length.
 
 ## WebP's header
 
@@ -558,19 +560,19 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
-- **JPEG decoding** (`tests/src/jpegdecode.kama`), on the 91 fixtures of `tests/fixtures/jpeg/`, which
+- **JPEG decoding** (`tests/src/jpegdecode.kama`), on the 99 fixtures of `tests/fixtures/jpeg/`, which
   `tools/reference/jpeg.sh` writes with libjpeg-turbo 3.2.2's `cjpeg` from images `craft-jpeg.mjs` draws, or derives
   from another by editing its markers and scans (`derive-jpeg.mjs`), each answered at its first poll natively, and on
   the web every one refused as `Unsupported`:
-  - 72 sound ones, the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their
+  - 73 sound ones, the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their
     CRC-32) as `expected-jpeg.c` decodes them, with `keepGrey` to its grey samples where it is one component, with
     `partial` the same and not partial, and `Taken` at the next poll;
   - every cut of each, from its first scan's first data byte: with `partial`, libjpeg-turbo's picture and whether any
     of it is missing, one digest a fixture (`imagetests --cuts <file>` and `expected-jpeg --cuts` print each cut's), and
     without it `Truncated` at the cut; and every cut before that byte refused alike with `partial` and without;
-  - 19 damaged ones, refused as the kind libjpeg-turbo's first warning gives and at the byte its edit put the fault,
+  - 26 damaged ones, refused as the kind libjpeg-turbo's first warning or refusal gives and at the byte its edit put the fault,
     with `keepGrey`, with `partial` and with `partial` a byte short; the one that is only cut gives its picture there;
-  - what may not follow a scan, seven cases, each refused at its byte with `partial` and without;
+  - what may not follow a scan, nine cases, each refused at its byte with `partial` and without;
   - the limit each kind of file needs, worked out by hand, decoded within and refused a byte under, and a frame header
     of 65,500 by 65,500 refused within the default limit, each as `Limit` at the frame header.
 - **WebP's header read** (`tests/src/webp.kama`, on WebPs built chunk by chunk): each fact, the ICC profile, an
@@ -612,7 +614,8 @@ each other's:
   warning a failure, and libpng's answer on it is its answer on the fixture: size, format, alpha, samples, colour
   chunks and each row's chosen filter (`tools/reference/compare.mjs`). On 2026-11-14, all 254 files (200, and 54
   kept grey) were read with no warning, and none differed.
-- **The sweep** (`tests/src/sweep.kama`, `imagetests --sweep`), natively in debug and in release: every single-bit flip
+- **The sweep** (`tests/src/sweep.kama`, `imagetests --sweep=K/N`), natively in debug and in release, in a part for each
+  processor, whose decodes the gate adds up to all there are. Of the PNGs, every single-bit flip
   and every truncation of every fixture libpng decodes (crafted ones up to 3 KB), each truncation again with `partial`,
   1,323,740 decodes, with no trap. Each flip and each whole-file truncation has its header read too, held to the decode
   as above: a refusal of the same kind, byte and chunk, or, where the decode alone refuses, at or past the first
@@ -620,4 +623,13 @@ each other's:
   inside a chunk's type or data has the chunk's CRC put right first, as libpng's OSS-Fuzz harness has libpng ignore
   CRCs, so the flip reaches the code behind the check. The debug build compiles the package and std at the release
   level (`debug.optimize` in `tests/kama.json`), which keeps kama's overflow traps and bounds checks: about 24 s a leg
-  on the Windows box, where `-O0` took 405 s.
+  on the Windows box in one part, where `-O0` took 405 s.
+
+  Of the JPEGs, every single-bit flip of all 99 fixtures, decoded without `partial` and with it, 1,458,416 decodes, with
+  no trap:
+  - without it, held to libjpeg-turbo's answer: the same picture where it reads the file with no warning but those read
+    past, and refused where it warns or refuses. The reference gives a digest a fixture, and `tools/reference/flips.sh`,
+    run on purpose, shows which flip one differs by and holds the byte of a fault inside a scan too;
+  - with it, the same picture and not partial where the file decodes, the same refusal where it is refused for anything
+    but its end, and a picture or `Truncated` where it ends early;
+  - and its header read refused only as the decode refuses it, of the same kind at the same byte.

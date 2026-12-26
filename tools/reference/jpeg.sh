@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Writes the JPEG fixtures and their expectations (AGENTS.image.md § Decided, 7 and 9; ROADMAP_DETAIL.md § IMG-4, its
-# first step): libjpeg-turbo, cloned at the commit below and built without SIMD, as the tests are held to it; the
+# first step): libjpeg-turbo, cloned at the commit below and built without SIMD, as the tests are held to it, and
+# without arithmetic coding, as Chromium and Firefox build theirs, which so pass a DAC segment over by its length; the
 # source images craft-jpeg.mjs draws; each fixture of jpeg-fixtures.txt written by its cjpeg into tests/fixtures/jpeg/;
 # and tests/src/expected_jpeg.kama, libjpeg-turbo's answer on each (expected-jpeg.c), each damaged one's byte held to
 # where derive-jpeg.mjs put its fault (check-damage.mjs). Run on purpose, never by the
@@ -17,7 +18,7 @@ if [ ! -d "$src/.git" ]; then
     git clone -q --depth 1 --branch "$LJT_VERSION" https://github.com/libjpeg-turbo/libjpeg-turbo "$src"
 fi
 [ "$(git -C "$src" rev-parse HEAD)" = "$LJT_COMMIT" ] || { echo "jpeg.sh: libjpeg-turbo is not at $LJT_COMMIT" >&2; exit 1; }
-cmake -S "$src" -B "$ref/build" -DWITH_SIMD=0 -DENABLE_SHARED=0 -DCMAKE_BUILD_TYPE=Release > "$ref/cmake.log"
+cmake -S "$src" -B "$ref/build" -DWITH_SIMD=0 -DWITH_ARITH_ENC=0 -DWITH_ARITH_DEC=0 -DENABLE_SHARED=0 -DCMAKE_BUILD_TYPE=Release > "$ref/cmake.log"
 cmake --build "$ref/build" --target jpeg-static cjpeg-static -j 4 > "$ref/build.log"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe ;; *) EXE= ;; esac
 node tools/reference/craft-jpeg.mjs "$ref/sources"

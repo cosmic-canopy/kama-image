@@ -44,6 +44,8 @@ type resource Table {
     // a sound JPEG's cuts, the row `cut` gives them: the first length held, or -1, and the digest of every cut's answer
     DynamicArray<isize> cutFroms;
     DynamicArray<uint32> cutCrcs;
+    // and any JPEG's single-bit flips, the row `flips` gives them, the digest of every flip's answer; 0 for none
+    DynamicArray<uint32> flipCrcs;
 
     public ctor make() {
         this.names = DynamicArray.empty();
@@ -77,6 +79,7 @@ type resource Table {
         this.faults = DynamicArray.empty();
         this.cutFroms = DynamicArray.empty();
         this.cutCrcs = DynamicArray.empty();
+        this.flipCrcs = DynamicArray.empty();
     }
 
     fn void row(string name, bool decodes, isize width, isize height, PixelFormat format, AlphaMode alpha, uint32 crc,
@@ -112,6 +115,7 @@ type resource Table {
         this.faults.add(item: fault);
         this.cutFroms.add(item: -1);
         this.cutCrcs.add(item: 0);
+        this.flipCrcs.add(item: 0);
     }
 
     // A fixture libpng decodes: its size, format, alpha, and the CRC-32 of its samples as `Image.bytes()` gives them.
@@ -172,6 +176,14 @@ type resource Table {
         this.cutCrcs[i] = crc;
     }
 
+    // The last fixture, a JPEG, at its every single-bit flip: the CRC-32 of the flips in order, five bytes each, 1 and
+    // libjpeg-turbo's picture's CRC-32 where it reads the file, or five of 0 where it warns of it or refuses it.
+    public fn void flips(string name, uint32 crc) {
+        isize i = this.names.length() - 1;
+        if (i < 0 || this.names[i] != name) { return; }
+        this.flipCrcs[i] = crc;
+    }
+
     // The last decoded fixture's rows, as libpng's writer filters them: the CRC-32 of their filter bytes.
     public fn void filters(string name, uint32 crc) {
         isize i = this.names.length() - 1;
@@ -204,6 +216,7 @@ type resource Table {
     public const fn int64 faultAt(isize at) { return this.faults[at]; }
     public const fn isize cutFromAt(isize at) { return this.cutFroms[at]; }
     public const fn uint32 cutCrcAt(isize at) { return this.cutCrcs[at]; }
+    public const fn uint32 flipCrcAt(isize at) { return this.flipCrcs[at]; }
     public const fn bool colouredAt(isize at) { return this.coloured[at]; }
     public const fn Primaries primariesAt(isize at) { return this.primaries[at]; }
     public const fn Transfer transferAt(isize at) { return this.transfers[at]; }

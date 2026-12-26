@@ -27,11 +27,18 @@
  *                         table is not defined, as start_pass makes each in turn (a sequential scan's DC then AC, a
  *                         progressive first DC scan's DC, an AC scan's AC; jpeg_make_d_derived_tbl)
  *
+ *   JERR_BAD_PROGRESSION  the Ss of the scan whose header was the last read, as JWRN_BOGUS_PROGRESSION
+ *   JERR_BAD_MCU_SIZE     the frame header's 0xFF
+ *   JERR_BAD_HUFF_TABLE   while a DHT is read, its table's first byte, that and its 16 counts the last read (get_dht);
+ *                         as a scan starts, the selectors of the first of its components whose table has more codes of
+ *                         a length than there are (C.2, jpeg_make_d_derived_tbl)
+ *
  * Any other has no byte yet, and a damaged fixture whose first warning it is fails the run until its rule is written
  * here with that fixture.
  *
- * Two warnings are read past in every file, as the decoder reads them past, since the picture is whole and exactly
- * the file's (decision 9, 2026-12-26): JWRN_EXTRANEOUS_DATA for bytes after a segment's coded data, before a restart
+ * Three warnings are read past in every file, as the decoder reads them past, since the picture is whole and exactly
+ * the file's (decision 9, 2026-12-26): JWRN_JFIF_MAJOR, a JFIF APP0 of a major version other than 1, read as any
+ * (examine_app0); JWRN_EXTRANEOUS_DATA for bytes after a segment's coded data, before a restart
  * marker or the marker that ends a scan; and JWRN_NOT_SEQUENTIAL, a sequential scan's Ss, Se, Ah and Al other than
  * 0, 63, 0 and 0, read as those (jdhuff.c:86-92). Whether libjpeg-turbo warns of the first, and at which marker,
  * depends on where its bit buffer stands. Bytes it has read with a restart marker are counted with no warning
@@ -39,7 +46,9 @@
  * marker that comes (jdmarker.c:925-927). So the warning is read past where its marker is one the file's walk reaches
  * with nothing before it but fill bytes or a segment's coded data: a segment's end, or a table or scan header after
  * one, whose count was kept from a restart. Junk between a file's segments stops the walk, and its warning is one a
- * sound fixture fails on.
+ * sound fixture fails on; and so is one of the bytes after a restart marker past a scan's last MCU, which only the
+ * marker reader meets (JTRC_PARMLESS_MARKER): a scan that holds more than its frame, or a table whose marker was
+ * damaged, read as junk between segments is.
  *
  * Every file is read through a source that hands libjpeg-turbo one byte a call, so decode_mcu never takes its fast
  * path, which reads a bad Huffman code as 0 with no warning (jdhuff.h:240-241, taken while 512 bytes a block are
@@ -54,7 +63,11 @@
  * scans is read as the file ended at that segment's 0xFF, since the fake EOI's bytes would be read as the segment's
  * own. Something is missing where the bits ran out in a scan (JWRN_HIT_MARKER), or else where a component was never
  * sent (no quant_table latched) or a progressive file's coefficient is not known in full (its coef_bits not 0). A row
- * holds the CRC-32 of the cuts in order, five bytes each: the picture's CRC-32, highest byte first, then 1 or 0. */
+ * holds the CRC-32 of the cuts in order, five bytes each: the picture's CRC-32, highest byte first, then 1 or 0.
+ *
+ * And every fixture, sound or damaged, is held at every single-bit flip, each byte's from its lowest bit: a row holds
+ * the CRC-32 of the flips in order, five bytes each, 1 and the picture's CRC-32 where libjpeg-turbo reads the file with
+ * no warning but those three, or five of 0 where it warns of it or refuses it. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,14 +137,15 @@ static void src_skip(j_decompress_ptr d, long num) {
 }
 
 /* The first byte of each entropy-coded segment, and the code byte of each marker reached, found by walking the file
- * as B.1.1 lays it out: each marker past any fill 0xFF and its segment's length, and a scan's data to the first marker
+ * as B.1.1 lays it out: each marker past any fill 0xFF and its segment's length, which TEM and a restart marker have
+ * none of, and a scan's data to the first marker
  * in it that is not 0xFF 0x00 or a restart marker, each restart marker ending a segment and beginning one. The walk
  * stops at a byte that is not 0xFF where a marker is due, junk between two segments. */
 struct layout {
     long *starts; size_t nstarts;
     long *marks; size_t nmarks;
     long *between; size_t nbetween;   /* each segment after the first scan, but the scans' data: its 0xFF, then its end */
-    long adobe;
+    long adobe, frame;                /* the last Adobe transform before the first scan, the first frame header */
     int scanned;
 };
 static void push(long **a, size_t *n, long v) {
@@ -141,17 +155,20 @@ static void push(long **a, size_t *n, long v) {
 static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
     memset(l, 0, sizeof *l);
     l->adobe = -1;
+    l->frame = -1;
     size_t p = 2;
     while (p + 3 < n && b[p] == 0xFF) {
         while (p + 3 < n && b[p + 1] == 0xFF) p++;
         unsigned c = b[p + 1];
         push(&l->marks, &l->nmarks, (long)(p + 1));
         if (c == 0xD9) return;
+        if (c == 0x01 || (c >= 0xD0 && c <= 0xD7)) { p += 2; continue; }
         size_t length = ((size_t)b[p + 2] << 8) | b[p + 3];
         /* examine_app14's Adobe marker: 12 bytes of data or more, beginning "Adobe" */
         if (c == 0xEE && !l->scanned && length >= 2 + 12 && p + 4 + 12 <= n && memcmp(b + p + 4, "Adobe", 5) == 0) {
             l->adobe = (long)(p + 4 + 11);
         }
+        if (l->frame < 0 && c >= 0xC0 && c <= 0xC2) l->frame = (long)p;
         if (l->scanned) {
             push(&l->between, &l->nbetween, (long)p);
             push(&l->between, &l->nbetween, (long)(p + 2 + length));
@@ -189,23 +206,35 @@ struct err {
     struct bytes *src;
     const struct layout *lay;
     int cut, ran;     /* the file is cut, and the bits ran out in a scan */
+    int stray;        /* the marker reader's last marker was a restart marker, or TEM, which no scan was due */
 };
+/* Whether a table has more codes of some length than there are (C.2) */
+static int overfull(const JHUFF_TBL *t) {
+    long code = 0;
+    for (int l = 1; l <= 16; l++) {
+        code = (code << 1) + t->bits[l];
+        if (code > 1L << l) return 1;
+    }
+    return 0;
+}
 /* The byte libjpeg-turbo's first warning or refusal names, from where it stood (the header's table), or -1 */
 static long byte_of(j_common_ptr c, int code) {
     struct err *e = (struct err *)c->err;
     long handed = (long)e->src->handed;
     if (code == JWRN_JPEG_EOF) return (long)e->src->n;
     if (code == JWRN_ADOBE_XFORM) return e->lay->adobe;
-    if (code == JWRN_BOGUS_PROGRESSION) return handed - 3;
-    if (code == JERR_NO_HUFF_TABLE) {
-        j_decompress_ptr d = (j_decompress_ptr)c;
+    if (code == JWRN_BOGUS_PROGRESSION || code == JERR_BAD_PROGRESSION) return handed - 3;
+    if (code == JERR_BAD_MCU_SIZE) return e->lay->frame;
+    j_decompress_ptr d = (j_decompress_ptr)c;
+    if (code == JERR_BAD_HUFF_TABLE && d->unread_marker == 0xC4) return handed - 17;
+    if (code == JERR_NO_HUFF_TABLE || code == JERR_BAD_HUFF_TABLE) {
         int ns = d->comps_in_scan;
         int dc = !d->progressive_mode || (d->Ss == 0 && d->Ah == 0);
         int ac = !d->progressive_mode || d->Ss != 0;
         for (int i = 0; i < ns; i++) {
             int td = d->cur_comp_info[i]->dc_tbl_no, ta = d->cur_comp_info[i]->ac_tbl_no;
-            int noDc = dc && (td < 0 || td >= NUM_HUFF_TBLS || d->dc_huff_tbl_ptrs[td] == NULL);
-            int noAc = ac && (ta < 0 || ta >= NUM_HUFF_TBLS || d->ac_huff_tbl_ptrs[ta] == NULL);
+            int noDc = dc && (td < 0 || td >= NUM_HUFF_TBLS || d->dc_huff_tbl_ptrs[td] == NULL || overfull(d->dc_huff_tbl_ptrs[td]));
+            int noAc = ac && (ta < 0 || ta >= NUM_HUFF_TBLS || d->ac_huff_tbl_ptrs[ta] == NULL || overfull(d->ac_huff_tbl_ptrs[ta]));
             /* the header ends at the byte before `handed`: its length, Ns, then each component's id and selectors */
             if (noDc || noAc) return handed - (6 + 2 * ns) + 4 + 2 * i;
         }
@@ -227,12 +256,12 @@ static void on_error(j_common_ptr c) {
     first_spoken(c);
     longjmp(((struct err *)c->err)->jump, 1);
 }
-/* Whether a warning is one the decoder reads past (the header's two). next_marker raises JWRN_EXTRANEOUS_DATA once it
+/* Whether a warning is one the decoder reads past (the header's three). next_marker raises JWRN_EXTRANEOUS_DATA once it
  * has read the marker's code, the last byte handed, which must be one the walk reached. */
 static int read_past(j_common_ptr c, int code) {
     struct err *e = (struct err *)c->err;
-    if (code == JWRN_NOT_SEQUENTIAL) return 1;
-    if (code != JWRN_EXTRANEOUS_DATA) return 0;
+    if (code == JWRN_NOT_SEQUENTIAL || code == JWRN_JFIF_MAJOR) return 1;
+    if (code != JWRN_EXTRANEOUS_DATA || e->stray) return 0;
     long at = (long)e->src->handed - 1;
     for (size_t i = 0; i < e->lay->nmarks; i++) if (e->lay->marks[i] == at) return 1;
     return 0;
@@ -241,13 +270,14 @@ static int read_past(j_common_ptr c, int code) {
 static void on_message(j_common_ptr c, int level) {
     struct err *e = (struct err *)c->err;
     int code = c->err->msg_code;
-    if (level >= 0) return;
+    /* read_markers traces each marker it meets, a restart marker or TEM as this one */
+    if (level >= 0) { e->stray = code == JTRC_PARMLESS_MARKER; return; }
     if (e->cut) {
         /* what a sound file's cut gives: its end, a scan's bits run out, a restart marker not there, then codes read
          * from the zeros put after them, and bytes after coded data; any other is a warning a cut does not explain */
         if (code == JWRN_HIT_MARKER) e->ran = 1;
         if (code == JWRN_JPEG_EOF || code == JWRN_HIT_MARKER || code == JWRN_MUST_RESYNC || code == JWRN_EXTRANEOUS_DATA
-            || code == JWRN_NOT_SEQUENTIAL || (code == JWRN_HUFF_BAD_CODE && e->ran)) return;
+            || code == JWRN_NOT_SEQUENTIAL || code == JWRN_JFIF_MAJOR || (code == JWRN_HUFF_BAD_CODE && e->ran)) return;
     } else if (read_past(c, code)) return;
     first_spoken(c);
 }
@@ -276,6 +306,7 @@ static unsigned char *decode(const unsigned char *data, unsigned long n, const s
     e->spoke = 0;
     e->cut = cut;
     e->ran = 0;
+    e->stray = 0;
     e->code = 0;
     e->at = -1;
     e->msg[0] = 0;
@@ -349,7 +380,44 @@ static int cuts(const char *path, const unsigned char *data, size_t n, const str
     return bad;
 }
 
-static int one(const char *path, int list) {
+/* A file's every single-bit flip: the row's digest, or with `list` a line each, the byte, the bit, the picture's CRC-32
+ * or `-` where libjpeg-turbo gave none, and its first warning or refusal and the byte it names, or `-` where it was
+ * silent but for what the decoder reads past. */
+static void flips(const char *path, unsigned char *data, size_t n, int list) {
+    unsigned char *all = malloc(n * 40), *o = all;
+    for (size_t at = 0; at < n; at++) {
+        for (int bit = 0; bit < 8; bit++) {
+            data[at] ^= (unsigned char)(1 << bit);
+            struct layout lay;
+            lay_out(data, n, &lay);
+            struct err e;
+            int w = 0, h = 0, grey = 0, part = 0;
+            size_t bytes = 0;
+            unsigned char *px = decode(data, (unsigned long)n, &lay, JCS_EXT_RGBA, 0, &w, &h, &bytes, &grey, &part, &e);
+            unsigned long crc = px ? crc_of(px, bytes) : 0;
+            int read = px && !e.spoke;
+            *o++ = (unsigned char)read;
+            for (int k = 24; k >= 0; k -= 8) *o++ = (unsigned char)(read ? crc >> k : 0);
+            if (list) {
+                printf("%zu %d ", at, bit);
+                if (px) printf("%lu ", crc); else printf("- ");
+                if (e.spoke) printf("%s %ld\n", g_codes[e.code], e.at); else printf("- -1\n");
+            }
+            free(px);
+            free(lay.starts);
+            free(lay.marks);
+            free(lay.between);
+            data[at] ^= (unsigned char)(1 << bit);
+        }
+    }
+    if (!list) printf("    t.flips(name: \"%s\", crc: %luui32);\n", base(path), crc_of(all, (size_t)(o - all)));
+    free(all);
+}
+
+enum mode { ROWS, CUTS, FLIPS };
+
+static int one(const char *path, enum mode mode) {
+    int list = mode == CUTS;
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "%s: cannot open\n", path); return 1; }
     fseek(f, 0, SEEK_END);
@@ -359,6 +427,7 @@ static int one(const char *path, int list) {
     size_t got = fread(data, 1, (size_t)n, f);
     fclose(f);
     if (got != (size_t)n) { fprintf(stderr, "%s: short read\n", path); free(data); return 1; }
+    if (mode == FLIPS) { flips(path, data, (size_t)n, 1); free(data); return 0; }
     struct layout lay;
     lay_out(data, (size_t)n, &lay);
     struct err e;
@@ -387,6 +456,7 @@ static int one(const char *path, int list) {
         }
         bad |= cuts(path, data, (size_t)n, &lay, 0);
     }
+    if (!list) flips(path, data, (size_t)n, 0);
     free(px);
     free(lay.starts);
     free(lay.marks);
@@ -397,18 +467,19 @@ static int one(const char *path, int list) {
 
 int main(int argc, char **argv) {
     crc_init();
-    if (argc == 3 && strcmp(argv[1], "--cuts") == 0) return one(argv[2], 1);
+    if (argc == 3 && strcmp(argv[1], "--cuts") == 0) return one(argv[2], CUTS);
+    if (argc == 3 && strcmp(argv[1], "--flips") == 0) return one(argv[2], FLIPS);
     printf("// Generated by tools/reference/jpeg.sh from libjpeg-turbo %s, built without SIMD: do not edit. Each fixture as\n",
            getenv("LJT_VERSION") ? getenv("LJT_VERSION") : "(unknown)");
     printf("// libjpeg-turbo decodes it at the browsers' settings (tools/reference/expected-jpeg.c): its size, format and the\n");
     printf("// CRC-32 of its samples as RGBA, then kept grey where it is one component, then the CRC-32 of its every cut's\n");
     printf("// picture and whether any of it is missing; a damaged one, libjpeg-turbo's first warning or refusal and the byte\n");
-    printf("// it names, as expected-jpeg.c finds it.\n");
+    printf("// it names, as expected-jpeg.c finds it; and of each, the CRC-32 of its every single-bit flip's answer.\n");
     printf("import { image::PixelFormat, image::AlphaMode, Table };\n\n");
     printf("export { fillExpectedJpeg };\n\n");
     printf("fn void fillExpectedJpeg(ref Table t) {\n");
     int bad = 0;
-    for (int i = 1; i < argc; i++) bad |= one(argv[i], 0);
+    for (int i = 1; i < argc; i++) bad |= one(argv[i], ROWS);
     printf("}\n");
     return bad;
 }

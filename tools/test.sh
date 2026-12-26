@@ -3,7 +3,8 @@
 # program built debug and release and run natively, and built for the web, debug and release, and run under node, where
 # its fixtures are embedded. Every leg holds every fixture to libpng's answer (tests/src/expected.kama, from tools/reference/run.sh).
 # Natively, in debug and in release, the sweep then decodes every single-bit flip and every truncation of every fixture
-# libpng decodes, and fails on a trap (tests/src/sweep.kama). tests/kama.json compiles the package and std at the
+# libpng decodes, and every single-bit flip of every JPEG fixture, and fails on a trap (tests/src/sweep.kama): in a part
+# for each processor, side by side, which together must make every decode there is. tests/kama.json compiles the package and std at the
 # release level in a debug build (debug.optimize), which keeps kama's overflow traps and bounds checks. Last, every leg's
 # encoded bytes for the encoder's fixed set (tests/src/promise.kama's `encoded` lines) are held to each other's.
 #
@@ -26,6 +27,8 @@ elif [ -x "$ROOT/../kama/out/$PLAT/kama$EXE" ]; then KAMA="$ROOT/../kama/out/$PL
 else echo "test: no kama (set KAMA)" >&2; exit 1
 fi
 
+parts="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+[ "$parts" -le 16 ] || parts=16
 failed=0
 legs=()   # the logs of the legs that ran, whose encoded lines must agree
 step() { echo; echo "== $*"; }
@@ -60,6 +63,25 @@ counted() {
     fi
 }
 
+# The sweep's parts, each a log: every one ends in its count, and their decodes of each format add up to all there are.
+swept() {
+    local leg="$1"; shift
+    local log
+    for log in "$@"; do counted "$log" "sweep, $leg"; done
+    cat "$@" | tr -d '\r' | awk -v leg="$leg" '
+        /^image sweep: / { f = $3; sub(/,/, "", f); made[f] += $6; all[f] = $9; refused[f] += $10 }
+        END {
+            for (f in made) {
+                sub(/,/, "", all[f])
+                if (made[f] != all[f]) { print "FAIL the sweep (" leg "): " f " " made[f] " decodes, of " all[f]; bad = 1 }
+                else { print "image sweep: " f " " made[f] " decodes, " refused[f] " refused" }
+                seen++
+            }
+            if (seen != 2) { print "FAIL the sweep (" leg "): " seen + 0 " formats swept, of 2"; bad = 1 }
+            exit bad
+        }' || failed=1
+}
+
 step "the gate's own verdicts, crafted"
 mkdir -p tests/out
 gateCase "a command that passes says nothing" "failed=0" "$(failed=0; must "a pass" true; echo "failed=$failed")"
@@ -72,6 +94,18 @@ printf 'line %s\n' 1 2 3 > tests/out/crafted-build.log
 gateCase "a failed build shows its log's end, then is named, and the gate goes on" \
     $'line 1\nline 2\nline 3\n'"FAIL the crafted program did not build: its log is tests/out/crafted-build.log"$'\n'"failed=1" \
     "$(failed=0; buildFailed "the crafted program" tests/out/crafted-build.log; echo "failed=$failed")"
+
+for k in 0 1; do
+    printf '%s\n' "image sweep: PNG, 3 files, $((40 + k)) decodes of 81, 7 refused, in 5 ms" \
+        "image sweep: JPEG, 2 files, 16 decodes of 32, 9 refused, in 5 ms" "image tests: 5 cases, 0 failed" > "tests/out/crafted-sweep-$k.log"
+done
+gateCase "a sweep whose parts make every decode is counted" "failed=0" \
+    "$(failed=0; swept crafted tests/out/crafted-sweep-0.log tests/out/crafted-sweep-1.log > /dev/null; echo "failed=$failed")"
+gateCase "a sweep short of a part fails" \
+    $'FAIL the sweep (crafted): JPEG 16 decodes, of 32\nFAIL the sweep (crafted): PNG 40 decodes, of 81\nfailed=1' \
+    "$(failed=0; swept crafted tests/out/crafted-sweep-0.log > tests/out/crafted-swept.log; sort tests/out/crafted-swept.log; echo "failed=$failed")"
+gateCase "a sweep whose part ended early fails" "FAIL the tests (sweep, crafted): image sweep: PNG, 3 files" \
+    "$(failed=0; head -1 tests/out/crafted-sweep-0.log | cut -d, -f1,2 > tests/out/crafted-sweep-2.log; swept crafted tests/out/crafted-sweep-2.log | head -1)"
 
 step "the roadmap"
 must "tools/check-roadmap.sh" sh tools/check-roadmap.sh
@@ -95,12 +129,17 @@ for mode in debug release; do
     grep -E '^(FAIL|image tests:)' "$log" || true
     counted "$log" "native $mode"
     legs+=("$log")
-    # every single-bit flip and every truncation of every fixture libpng decodes; a trap ends the run before its count
-    step "the sweep, native $mode"
-    log="tests/out/sweep-$mode.log"
-    (cd tests && "./out/native-$mode/imagetests$EXE" --sweep) > "$log" 2>&1 || true
-    grep -E '^(FAIL|image (tests|sweep):)' "$log" || true
-    counted "$log" "sweep, native $mode"
+    # every single-bit flip and every truncation, a part for each processor; a trap ends a part before its count
+    step "the sweep, native $mode, in $parts parts"
+    logs=()
+    rm -f "tests/out/sweep-$mode"-*.log
+    for ((k = 0; k < parts; k++)); do
+        logs+=("tests/out/sweep-$mode-$k.log")
+        (cd tests && "./out/native-$mode/imagetests$EXE" "--sweep=$k/$parts") > "${logs[k]}" 2>&1 &
+    done
+    wait || true
+    grep -hE '^FAIL' "${logs[@]}" || true
+    swept "native $mode" "${logs[@]}"
 done
 
 # The wasm leg runs a debug build and a release build, as the native legs do (kyoten's rendering.md § Decided,

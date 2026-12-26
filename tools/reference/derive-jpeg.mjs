@@ -8,6 +8,7 @@
 //   strip-app0   every APP0 (JFIF) taken out
 //   strip-app14  every APP14 (Adobe) taken out
 //   add-jfif     a JFIF APP0 written after SOI: version 1.01, no density unit, a density of 1 by 1
+//   add-jfif-2   the same, its version 2.01, which libjpeg-turbo warns of (JWRN_JFIF_MAJOR) and reads as any
 //   adobe-0      an Adobe APP14 written after SOI, its transform 0 (no colour transform: RGB or CMYK)
 //   adobe-1      the same, its transform 1 (YCbCr)
 //   renumber     the frame's components and the scan's numbered 4, 5 and 6, which name no colour model
@@ -64,6 +65,7 @@
 //                segment's first byte
 //   cut-scan     the file cut in the middle of its first scan's data (JWRN_JPEG_EOF), named at its length
 //   eoi-in-scan  an EOI put in the middle of the first scan's data, cutting it short (JWRN_HIT_MARKER), named at its 0xFF
+//   eoi-fill-in-scan  the same with two fill bytes 0xFF before it, named at the marker's own 0xFF, the last
 //   rst-swap     the first scan's first two restart markers' numbers swapped, so the first is out of turn
 //                (JWRN_MUST_RESYNC), named at its 0xFF
 //   adobe-2      an Adobe APP14 written after SOI, its transform 2, which three components do not have: libjpeg-turbo
@@ -72,6 +74,15 @@
 //                component's first DC scan (JWRN_BOGUS_PROGRESSION, jdphuff.c:130-131), named at that scan's Ss
 //   bogus@S:A.B.C  scan S's Ss, Se and Ah/Al bytes made A, B and C, a refinement's Ah other than the Al its
 //                coefficients were last sent at (JWRN_BOGUS_PROGRESSION, jdphuff.c:138-141), named at its Ss
+//   bad-band@S:A.B.C  the same, a band or an approximation no progressive scan may have (JERR_BAD_PROGRESSION): an AC
+//                band of several components, or an Al past 13
+//   sampling@C:V the frame's component C's sampling factors made V, so an interleaved MCU holds more than 10 blocks
+//                (JERR_BAD_MCU_SIZE), named at the frame header's 0xFF
+//   overfull     the first DHT's first table given three codes 1 bit long, more than there are, taken from another length
+//                (JERR_BAD_HUFF_TABLE, C.2's code past its bits in jpeg_make_d_derived_tbl), named at the selectors of
+//                the first scan's first component, which uses it
+//   dht-257      a DHT of 257 codes put before the first scan (JERR_BAD_HUFF_TABLE, get_dht), named at its table's
+//                first byte
 //   no-table@S.I:V  tables@ naming a table the file does not define for a table the scan needs, which libjpeg-turbo
 //                refuses (JERR_NO_HUFF_TABLE), named at the selectors
 //   no-dht       every DHT before the first scan taken out, so a progressive file, whose scans libjpeg-turbo installs
@@ -171,13 +182,18 @@ function eoiInScan(f) {
     return { segments: f.segments, rest, fault: ['JWRN_HIT_MARKER', at] };
 }
 
+function eoiFillInScan(f) {
+    const { rest, fault: [code, at] } = eoiInScan(f);
+    return { segments: f.segments, rest: Buffer.concat([rest.subarray(0, at), Buffer.from([0xff, 0xff]), rest.subarray(at)]), fault: [code, at + 2] };
+}
+
 function rstSwap(f) {
     const s = scans(f.rest)[0];
     if (s.starts.length < 3) throw new Error(`${input}: fewer than two restart markers in its first scan`);
     const rest = Buffer.from(f.rest);
     const a = s.starts[1] - 1, b = s.starts[2] - 1;
     [rest[a], rest[b]] = [rest[b], rest[a]];
-    return { segments: f.segments, rest, fault: ['JWRN_MUST_RESYNC', s.ends[0]] };
+    return { segments: f.segments, rest, fault: ['JWRN_MUST_RESYNC', a - 1] };
 }
 
 // K bytes of 0x55, or with `stuffed` its second and third bytes 0xFF 0x00, put after scan S's segment N (`S.N:K`,
@@ -397,11 +413,11 @@ function dropScan(arg) {
     };
 }
 
-function bogus(arg) {
+function bogus(arg, code) {
     const edit = sos(arg);
     return (f) => {
         const g = edit(f);
-        return { ...g, fault: ['JWRN_BOGUS_PROGRESSION', ssOf(g.rest, scans(g.rest)[Number(arg.split(':')[0])])] };
+        return { ...g, fault: [code, ssOf(g.rest, scans(g.rest)[Number(arg.split(':')[0])])] };
     };
 }
 
@@ -424,6 +440,39 @@ function tables(arg, damage) {
 function noDht(f) {
     const segments = f.segments.filter((s) => s.code !== 0xc4);
     return { segments, rest: f.rest, fault: ['JERR_NO_HUFF_TABLE', scans(f.rest)[0].header + 6] };
+}
+
+// Where segment `n` before the first scan starts in the file.
+function segmentAt(f, n) { return 2 + f.segments.slice(0, n).reduce((sum, s) => sum + s.bytes.length, 0); }
+
+// The frame's component C's sampling factors made V, `C:V`.
+function sampling(arg) {
+    const [component, v] = arg.split(':').map(Number);
+    return (f) => {
+        const n = f.segments.findIndex((s) => s.code === 0xc0 || s.code === 0xc1 || s.code === 0xc2);
+        const segments = f.segments.map((s) => ({ code: s.code, bytes: Buffer.from(s.bytes) }));
+        if (n < 0 || !(component < segments[n].bytes[9])) throw new Error(`${input}: no component ${component}`);
+        segments[n].bytes[11 + 3 * component] = v;
+        return { segments, rest: f.rest, faultInFile: ['JERR_BAD_MCU_SIZE', segmentAt(f, n)] };
+    };
+}
+
+// The first DHT's first table given three codes 1 bit long, taken from a length of three or more.
+function overfull(f) {
+    const n = f.segments.findIndex((s) => s.code === 0xc4);
+    const segments = f.segments.map((s) => ({ code: s.code, bytes: Buffer.from(s.bytes) }));
+    const b = segments[n].bytes, from = Array.from({ length: 15 }, (_, i) => i + 2).find((l) => b[4 + l] >= 3);
+    if (b[5] !== 0 || !from) throw new Error(`${input}: its first table has a code 1 bit long, or no length of three codes`);
+    b[5] = 3;
+    b[4 + from] -= 3;
+    return { segments, rest: f.rest, fault: ['JERR_BAD_HUFF_TABLE', scans(f.rest)[0].header + 6] };
+}
+
+// A DHT of 257 codes for AC slot 3 put after the last segment before the first scan, all of them 16 bits long but 2.
+function dht257(f) {
+    const data = [0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 255, ...Array.from({ length: 257 }, (_, i) => i & 255)];
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xc4, (data.length + 2) >> 8, (data.length + 2) & 0xff]), Buffer.from(data)]);
+    return { segments: [...f.segments, { code: 0xc4, bytes }], rest: f.rest, faultInFile: ['JERR_BAD_HUFF_TABLE', segmentAt(f, f.segments.length) + 4] };
 }
 
 function without(code) { return (f) => ({ segments: f.segments.filter((s) => s.code !== code), rest: f.rest }); }
@@ -510,9 +559,10 @@ function dqtAfterFirst(f) {
 
 const known = {
     'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
-    'add-jfif': first(0xe0, JFIF), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
+    'add-jfif': first(0xe0, JFIF), 'add-jfif-2': first(0xe0, JFIF.map((v, i) => (i === 5 ? 2 : v))), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
     'fill-rst': fillRst, 'dqt-after-first': dqtAfterFirst, 'cut-scan': cutScan, 'eoi-in-scan': eoiInScan,
-    'rst-swap': rstSwap, 'adobe-2': adobeBogus, 'no-dht': noDht,
+    'eoi-fill-in-scan': eoiFillInScan, 'rst-swap': rstSwap, 'adobe-2': adobeBogus, 'no-dht': noDht, overfull,
+    'dht-257': dht257,
 };
 let f = split(b);
 let fault = null;
@@ -520,7 +570,8 @@ for (const edit of edits.split(',')) {
     const [name, arg] = edit.split('@');
     const apply = name === 'ones' ? ones(arg, 8, middle) : name === 'ones-end' ? ones(arg, 4, twoBack)
         : name === 'pad' ? pad(arg, false) : name === 'pad-ff' ? pad(arg, true) : name === 'sos' ? sos(arg)
-        : name === 'drop-scan' ? dropScan(arg) : name === 'bogus' ? bogus(arg)
+        : name === 'drop-scan' ? dropScan(arg) : name === 'bogus' ? bogus(arg, 'JWRN_BOGUS_PROGRESSION')
+        : name === 'bad-band' ? bogus(arg, 'JERR_BAD_PROGRESSION') : name === 'sampling' ? sampling(arg)
         : name === 'tables' ? tables(arg, false) : name === 'no-table' ? tables(arg, true)
         : name === 'adobe' ? adobeBefore(arg) : name === 'eob-past' ? eobPast(arg) : name === 'ac-again' ? acAgain(arg)
         : name === 'twice-refined' ? twiceRefined(arg) : name === 'unused-code' ? unusedCode(arg) : known[edit];

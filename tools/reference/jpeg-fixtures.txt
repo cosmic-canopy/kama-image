@@ -131,3 +131,16 @@ ycc444-33x29-first-ac-twice-refined ycc444-33x29-first-ac.jpg twice-refined@1
 # read only from the zeros past a cut
 grey-33x29-late-bands         grey-33x29.pgm      -quality 75 -scans tools/reference/scans/late-1.txt
 ycc444-33x29-first-ac-unused-code ycc444-33x29-first-ac.jpg unused-code@1
+# step 7e, what the sweep's differential run (tools/reference/flips.sh) found no fixture above holding: a JFIF APP0 of a
+# major version libjpeg-turbo does not know, which it warns of and reads as any; and a marker with fill bytes before it
+# cutting a scan short, or out of turn, named at its own 0xFF
+rgb444-17x13-jfif2            rgb444-17x13.jpg    add-jfif-2
+damaged-grey-33x29-q30-eoi-fill grey-33x29-q30.jpg eoi-fill-in-scan
+damaged-grey-33x29-restart2B-fill-rst-swap grey-33x29-restart2B-fill.jpg rst-swap
+# and what no single-bit flip of the fixtures above makes, so the sweep never meets: an AC band of three components, an
+# Al past 13, an MCU of more than 10 blocks, a table of more codes of a length than there are, and one of 257 codes
+damaged-ycc420-33x29-progressive-ac-interleaved ycc420-33x29-progressive.jpg bad-band@0:1.5.0
+damaged-ycc420-33x29-progressive-al-14 ycc420-33x29-progressive.jpg bad-band@0:0.0.14
+damaged-ycc410-33x29-mcu-11   ycc410-33x29.jpg    sampling@1:33
+damaged-grey-33x29-q30-overfull grey-33x29-q30.jpg overfull
+damaged-grey-33x29-q30-dht-257 grey-33x29-q30.jpg dht-257

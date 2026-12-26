@@ -15,8 +15,8 @@ import {
     image::Primaries, image::Transfer, image::RenderingIntent, image::Cicp, image::MasteringDisplay, image::ContentLight,
     image::DecodeOptions,
     image::png::decode,
-    Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, encodeCases, encodeColourCases, promiseCases,
-    writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, webpHeaderCases, ktx2HeaderCases,
+    Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, jpegSweep, fillExpectedJpeg, encodeCases, encodeColourCases, promiseCases,
+    writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, printFlips, webpHeaderCases, ktx2HeaderCases,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -240,12 +240,34 @@ fn bool named(const ref string flag) {
     return false;
 }
 
+// The number `flag` gives after its `=` as `K/N`, K and N one or two digits: K, or N where `last`; -1 where it is absent.
+fn isize partOf(const ref string flag, bool last) {
+    for (int32 i = 0; i < 16; i = i + 1) {
+        Optional<string> a = args().get(at: i);
+        string s = match (a) { case Some(value: v): copy v; case None: ""; };
+        if (!s.startsWith(prefix: flag)) { continue; }
+        isize slash = 0;
+        isize k = 0;
+        for (isize c = flag.length() + 1; c < s.length(); c = c + 1) {
+            if (s[c] == 47) { if (!last) { return k; } k = 0; slash = c; }
+            else { k = k * 10 + cast<isize>(s[c]) - 48; }
+        }
+        if (slash > 0) { return k; }
+    }
+    return -1;
+}
+
 fn uint8 main() {
     Run run = Run.make();
-    if (named(flag: "--sweep")) {
+    isize parts = partOf(flag: "--sweep", last: true);
+    if (parts > 0) {
+        isize part = partOf(flag: "--sweep", last: false);
         Table t = Table.make();
         fillExpected(t: ref t);
-        sweep(run: ref run, t: t);
+        sweep(run: ref run, t: t, part: part, parts: parts);
+        Table j = Table.make();
+        fillExpectedJpeg(t: ref j);
+        jpegSweep(run: ref run, t: j, part: part, parts: parts);
         int32 swept = run.count();
         int32 lost = run.failures();
         println(s: "image tests: ${swept} cases, ${lost} failed");
@@ -259,12 +281,13 @@ fn uint8 main() {
         println(s: "image tests: ${wrote} cases, ${lost} failed");
         return lost == 0 ? 0 : 1;
     }
-    if (named(flag: "--cuts")) {
-        // a JPEG fixture's every cut, a line each, to compare with tools/reference/expected-jpeg.c's
+    bool flips = named(flag: "--flips");
+    if (flips || named(flag: "--cuts")) {
+        // a JPEG fixture's every cut or flip, a line each, to compare with tools/reference/expected-jpeg.c's
         for (int32 i = 0; i < 16; i = i + 1) {
             Optional<string> a = args().get(at: i);
             string name = match (a) { case Some(value: s): copy s; case None: ""; };
-            if (name.endsWith(suffix: ".jpg")) { printCuts(name: name); }
+            if (name.endsWith(suffix: ".jpg")) { if (flips) { printFlips(name: name); } else { printCuts(name: name); } }
         }
         return 0;
     }

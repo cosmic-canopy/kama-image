@@ -59,7 +59,8 @@ derive-jpeg writes whole, as cjpeg never writes them: an end-of-band run past a 
 scan sent twice. Step 7c was decided and built the same day (§ Decided, 9): with `partial`, every cut of every sound
 fixture gives libjpeg-turbo's picture and says whether any of it is missing. Step 7d holds the limits: what each kind of
 file needs, worked out by hand, decoded within and refused a byte under. The count is kept in 64 bits, which a 32-bit
-native host needs; no leg here is one, so that is unproved by a run.
+native host needs; no leg here is one, so that is unproved by a run. Step 7e holds every single-bit flip of every JPEG
+fixture to libjpeg-turbo's answer in the gate's sweep, which completes step 7; steps 8 and 9 are left.
 
 ## Decided
 
@@ -523,6 +524,19 @@ native host needs; no leg here is one, so that is unproved by a run.
      - **`Image.isPartial()` is true where any of the picture is missing:** a scan cut short, a component never sent,
        or a progressive file's coefficients not all known in full. It is false where the end marker alone is lost, as
        a PNG's is where `IEND` alone is.
+   - **Settled while building step 7e, the same day, by holding every single-bit flip of every fixture to
+     libjpeg-turbo:**
+     - **The reference is built without arithmetic coding,** as Chromium and Firefox build theirs, so a DAC segment is
+       passed over by its length whatever it holds (`jdmarker.c:432`), where a build with it refuses a bad one. No
+       fixture's row changed.
+     - **A JFIF APP0 of a major version other than 1 is read as any** (`JWRN_JFIF_MAJOR`), the picture whole.
+     - **A marker that cuts a scan short or is out of turn is named at its own 0xFF,** the last where fill bytes stand
+       before it, as the markers between segments already were.
+     - **Bytes after a restart marker past a scan's last MCU are refused as junk between two segments is,** at their
+       first. libjpeg-turbo warns of them alone (`JWRN_EXTRANEOUS_DATA`) and reads on; stb_image refuses them. A scan that holds more restart intervals than its frame has them, and so does a
+       table whose marker was damaged into a restart marker, where reading on loses the table with no other warning. A
+       restart marker alone there is passed over. **The owner has not been asked:** 7b's answer names the marker that
+       ends a scan, which a restart marker does not.
 
 ## Where the truth is
 
