@@ -1,0 +1,33 @@
+# The JPEG fixtures tools/reference/jpeg.sh writes (ROADMAP_DETAIL.md § IMG-4): a line each, its name, the source image
+# craft-jpeg.mjs draws, and the options libjpeg-turbo's cjpeg writes it with, or a fixture above and the edit
+# derive-jpeg.mjs makes to it. A fixture is added here and the script run again, never written by hand.
+#
+# step 2, baseline grey: one block, blocks past the edge, other tables, optimized Huffman codes, and the standard's
+# tables where a file defines none
+grey-8x8                      grey-8x8.pgm        -quality 75
+grey-17x13                    grey-17x13.pgm      -quality 75
+grey-17x13-standard-tables    grey-17x13.jpg      strip-dht
+grey-33x29-q100               grey-33x29.pgm      -quality 100
+grey-33x29-q30                grey-33x29.pgm      -quality 30
+grey-33x29-optimized          grey-33x29.pgm      -quality 75 -optimize
+# step 3, three components at 4:4:4
+ycc444-17x13                  colour-17x13.ppm    -quality 75 -sample 1x1
+ycc444-33x29-q90              colour-33x29.ppm    -quality 90 -sample 1x1
+# step 4, subsampled chroma, each sampling cjpeg writes
+ycc422-33x29                  colour-33x29.ppm    -quality 75 -sample 2x1
+ycc420-33x29                  colour-33x29.ppm    -quality 75 -sample 2x2
+ycc440-33x29                  colour-33x29.ppm    -quality 75 -sample 1x2
+ycc411-33x29                  colour-33x29.ppm    -quality 75 -sample 4x1
+ycc420-64x48                  colour-64x48.ppm    -quality 75 -sample 2x2
+# step 5, restart intervals, and SOF1's 16-bit tables (a quality of 5 takes them past 255)
+grey-33x29-restart2B          grey-33x29.pgm      -quality 75 -restart 2B
+ycc420-33x29-restart1         colour-33x29.ppm    -quality 75 -sample 2x2 -restart 1
+ycc444-33x29-restart3B        colour-33x29.ppm    -quality 75 -sample 1x1 -restart 3B
+grey-33x29-q5                 grey-33x29.pgm      -quality 5
+ycc420-33x29-q5               colour-33x29.ppm    -quality 5 -sample 2x2
+# step 6, progressive, libjpeg-turbo's own script (spectral selection and successive approximation), and block smoothing
+grey-33x29-progressive        grey-33x29.pgm      -quality 75 -progressive
+ycc444-33x29-progressive      colour-33x29.ppm    -quality 75 -sample 1x1 -progressive
+ycc420-33x29-progressive      colour-33x29.ppm    -quality 75 -sample 2x2 -progressive
+ycc420-64x48-progressive      colour-64x48.ppm    -quality 75 -sample 2x2 -progressive
+ycc420-33x29-progressive-restart colour-33x29.ppm -quality 75 -sample 2x2 -progressive -restart 2B

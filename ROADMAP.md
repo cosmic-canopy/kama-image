@@ -11,7 +11,7 @@ and the history is the git log.
 > **`IMG-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: IMG-15**
+**Next id: IMG-16**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -34,7 +34,8 @@ WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
 
 | id | item | why |
 |---|---|---|
-| IMG-4 | *Claimed: Linux box, 2026-12-22.* **JPEG**, baseline and progressive (glTF's core images, GFX-2): the browser's decoder on the web, and natively kama's, held byte for byte to libjpeg-turbo at the browsers' settings | [decided, 3 and 7](AGENTS.image.md#decided) |
+| IMG-4 | *Claimed: Linux box, 2026-12-22.* **JPEG**, baseline and progressive (glTF's core images, GFX-2): the browser's decoder on the web, and natively kama's, held byte for byte to libjpeg-turbo at the browsers' settings, one request on every leg | [decided, 3, 7 and 9](AGENTS.image.md#decided); [steps](ROADMAP_DETAIL.md#jpeg) |
+| IMG-15 | **JPEG's CMYK and YCCK, and lossless at 2 to 8 bits**, which Chromium and Firefox both draw, so the native leg reaches what the web draws | [decided, 9](AGENTS.image.md#decided) |
 | IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2): Basis Universal's own transcoder and its Zstandard decoder, vendored, on every leg | [decided, 3 and 8](AGENTS.image.md#decided) |
 | IMG-6 | **Radiance HDR** (GFX-3's lighting from an HDR image) | [decided, 3](AGENTS.image.md#decided) |
 | IMG-7 | **OpenEXR** (GFX-3); its compressions and their licences are its question | [decided, 3](AGENTS.image.md#decided) |

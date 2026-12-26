@@ -45,7 +45,8 @@ IMG-14's two questions, the type a header read's facts come in and whether PNG's
 were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are decided (§ Decided, 6). IMG-4's and
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
-follows it.
+follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
+started, on 2026-12-25, and are decided (§ Decided, 9).
 
 ## Decided
 
@@ -381,6 +382,37 @@ follows it.
    - **Rejected:** libktx (its reader links Basis Universal's encoder, astcenc and a v2.1 fork, and with ETC unpack an
      Ericsson file under a non-open licence); a transcoder written in kama (about 17,000 to 20,000 lines of bit-exact
      C++ to port and a Zstandard decoder, before v3.0 moves it again).
+9. **Decided on 2026-12-25: IMG-4's three questions, what the decoder reads, a damaged file and the shape of a
+   decode** (asked as the row started, the peers read at source first; the record is kyoten's rendering.md § Decided,
+   2026-12-25, the entry on JPEG's questions).
+   - **glTF's JPEGs now, the browsers' rest as IMG-15** (the owner: "glTF's set now, rest later (Recommended)").
+     This row decodes SOF0, SOF1 and SOF2 at 8 bits, of one component or three: every JPEG glTF 2.0 allows (its
+     § 3.9.3.3, "JPEG images MUST NOT contain any start-of-frame markers other than SOF0, SOF1, or SOF2", "one or three
+     image components with 8 bits per component"), and each of the 298 JPEG textures of glTF-Sample-Assets (158
+     baseline, 140 progressive). CMYK and YCCK, and lossless at 2 to 8 bits, which Chromium and Firefox both draw, are
+     IMG-15, so the native leg reaches what the web draws. Arithmetic coding and 12-bit files are refused on every leg,
+     as both browsers refuse them: arithmetic decoding is compiled out of Chromium's libjpeg-turbo 3.1.0 and
+     Firefox's 3.1.4.1 (each one's `jconfig.h`, `D_ARITH_CODING_SUPPORTED` undefined), and their 8-bit API refuses a
+     lossy file of another precision (`jdapistd.c:344-345`, `JERR_BAD_PRECISION`).
+   - **A damaged file is refused, as a PNG is** (the owner: "Refuse, as PNG (Recommended)"; decision 2). What
+     libjpeg-turbo warns on and reads past, a bad Huffman code, a scan's data cut short or junk before a marker
+     (`jerror.h`'s `JWRN_HUFF_BAD_CODE`, `JWRN_HIT_MARKER`, `JWRN_EXTRANEOUS_DATA`), is refused, naming what failed and
+     at which byte; `partial: true` gives libjpeg-turbo's picture of a file that ends early, byte for byte. The web
+     draws a damaged scan, since the browser's decode cannot be told to refuse it: a departure on damaged files alone,
+     and not one of the 315 JPEGs of the sample models on disk draws a warning from libjpeg-turbo 3.1.4.1.
+   - **A decode is one request on every leg** (the owner: "One request, every leg (Recommended)"; decision 5's "a
+     request, checked once a frame"). A program asks, then checks once a frame; natively the request is answered at the
+     first check. The native decoder is built first behind it, then the browser's path; until it is, a JPEG map on the
+     web stays undrawn, in `@kama/graphics`' `notDrawn()`, as it is now. Bevy's asset loaders are asynchronous on every
+     platform, three.js waits on the browser's promise, and Godot decodes synchronously everywhere, its web build
+     libjpeg-turbo compiled in.
+   - **Settled with them, as decisions 1 and 7 and glTF already say:** an embedded ICC profile and Exif data are kept
+     as their bytes and never applied (decision 1), as glTF requires ("If present, they MUST be ignored", and Exif
+     "SHOULD be ignored"), and the web asks the browser for the same when its path is built; the tests are held to
+     libjpeg-turbo 3.2.2, built without SIMD, since 3.1.0 (Chromium's, `20ade4d`), 3.1.4.1 (Firefox's) and 3.2.2 gave
+     the same bytes on each of 319 files, and its own tests expect the integer path's output alike with SIMD and without
+     (`CMakeLists.txt:1080-1083`, only the floating-point DCT's results differing); and `DecodeLimits`' 512 MiB is not
+     raised, the largest JPEG of the sample models being 4096 by 4096.
 
 ## Where the truth is
 
