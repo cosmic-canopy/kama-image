@@ -55,7 +55,7 @@ Result<DynamicArray<uint8>, ImageError> png = encode(image: img, options: Encode
 
 - **No file ends the program.** A file that breaks its format, or would pass a limit, is an `ImageError`. Every size
   read from a file is checked against the limits before it is multiplied, and every number reaches an index only
-  through `try cast`. A decode allocates at most `DecodeLimits.maxBytes` in all.
+  through `try cast`. What a decode allocates by the file is at most `DecodeLimits.maxBytes` in all.
 - **A decode is strict.** A broken critical chunk, image data that does not decode to exactly the image, a bad
   Adler-32 and a truncated file are refused. An ancillary chunk that is broken, repeated or out of place is dropped,
   as libpng drops it. It is stricter than libpng in one place: a palette in a grey image, which libpng drops, is refused.
@@ -155,9 +155,12 @@ height maps and masks; any other image decodes as without it. A caller raises or
 
 | limit | default | what it bounds |
 |---|---|---|
-| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates in all: the samples, the compressed data and the rows on the way |
-| `maxChunkBytes` | 8,000,000 | every chunk but image data |
-| `maxAncillaryChunks` | 1,000 | how many ancillary chunks a file may hold |
+| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates by the file, in all: the samples, a PNG's compressed data and the rows on the way, and a JPEG's components and their coefficients (§ JPEG decoding); not its working tables, the same for any file and under 48 KB |
+| `maxChunkBytes` | 8,000,000 | every chunk of a PNG but image data |
+| `maxAncillaryChunks` | 1,000 | how many ancillary chunks a PNG may hold |
+
+A JPEG's segments need neither of the last two: none passes 65,535 bytes, and its decode keeps nothing of one it passes
+over.
 
 ## Header reads
 
@@ -360,7 +363,11 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan of a sequential file whose first scan holds every component (`JERR_EOI_EXPECTED`) |
   | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a Huffman table a scan needs and the file does not define, a DC refinement needing none (`JERR_NO_HUFF_TABLE`) |
   | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |
-  | `Limit` | the image's samples, the components' and, in a file of several scans, their coefficients, past `maxBytes`, before any is allocated |
+  | `Limit` | what the decode allocates by the file, past `maxBytes`, at the frame header and before any is allocated |
+
+  That is, in bytes: 64 for each block an interleaved scan codes, those past the image's edge too, and 128 more for its
+  coefficients in a file of several scans or a progressive one; 4 for each pixel across; and the image's own samples.
+  An image of the format's 65,500 by 65,500 needs 21 GB in one grey scan.
 
   A fault inside a scan's coded data is at the first byte of the entropy-coded segment that holds it: the byte after
   the scan's header, or after the restart marker before it. That covers a Huffman code no table matches, a
@@ -564,7 +571,8 @@ each other's:
   - 19 damaged ones, refused as the kind libjpeg-turbo's first warning gives and at the byte its edit put the fault,
     with `keepGrey`, with `partial` and with `partial` a byte short; the one that is only cut gives its picture there;
   - what may not follow a scan, seven cases, each refused at its byte with `partial` and without;
-  - a limit below the image's own samples refused as `Limit`.
+  - the limit each kind of file needs, worked out by hand, decoded within and refused a byte under, and a frame header
+    of 65,500 by 65,500 refused within the default limit, each as `Limit` at the frame header.
 - **WebP's header read** (`tests/src/webp.kama`, on WebPs built chunk by chunk): each fact, the ICC profile, an
   animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
   four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files

@@ -366,6 +366,79 @@ fn void afterScanCases(ref Run run) {
     afterScan(run: ref run, name: "grey-17x13.jpg", what: "a second scan", insert: 0xFFDA, size: 2, kind: ImageErrorKind::ChunkOrder, past: 0);
 }
 
+// Where `file`'s frame header starts, at its marker's 0xFF: its segments walked from SOI; -1 where it has none.
+fn isize frameAt(const ref DynamicArray<uint8> file) {
+    isize at = 2;
+    while (at + 4 <= file.length()) {
+        uint8 code = file[at + 1];
+        if (code == 0xC0 || code == 0xC1 || code == 0xC2) { return at; }
+        at = at + 2 + (cast<isize>(file[at + 2]) << 8) + cast<isize>(file[at + 3]);
+    }
+    return -1;
+}
+
+// `file` asked with a `maxBytes` of `most`: "" where it decodes (`fits`), or is refused as `Limit` at its frame header,
+// before anything is allocated; else what it does.
+fn string atLimit(const ref DynamicArray<uint8> file, bool grey, int64 most, bool fits) {
+    DecodeOptions options = DecodeOptions.defaults();
+    options.keepGrey = grey;
+    options.limits.maxBytes = most;
+    Result<Image, ImageError> r = askCut(file: file, length: file.length(), options: options);
+    int64 frame = cast<int64>(frameAt(file: file));
+    return match (r) {
+        case Ok(value: _): fits && !onWeb() ? "" : "a limit of ${most}: decoded, where it is refused";
+        case Err(error: e): {
+            string msg = e.message();
+            bool held = onWeb() ? e.kind() == ImageErrorKind::Unsupported
+                                : !fits && e.kind() == ImageErrorKind::Limit && e.at() == frame;
+            := held ? "" : "a limit of ${most}: refused (${msg})";
+        }
+    };
+}
+
+fn DynamicArray<uint8> fixture(const ref string name) {
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg/${name}");
+    return match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+}
+
+// Fixture `name`, decoded within `need` bytes and refused within one fewer.
+fn void limitOne(ref Run run, const ref string name, bool grey, int64 need) {
+    DynamicArray<uint8> file = fixture(name: name);
+    string why = atLimit(file: file, grey: grey, most: need, fits: true);
+    if (why.isEmpty()) { why = atLimit(file: file, grey: grey, most: need - 1, fits: false); }
+    string how = grey ? ", keepGrey" : "";
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}${how}, the least it decodes within", why: why); }
+}
+
+// Fixture `name` with its frame header's height and width made 65,500, the most libjpeg-turbo reads (JPEG_MAX_DIMENSION),
+// asked within the default limit.
+fn void vast(ref Run run, const ref string name) {
+    DynamicArray<uint8> file = fixture(name: name);
+    isize at = frameAt(file: file) + 5;
+    for (isize k = 0; k < 4; k = k + 2) { file[at + k] = 0xFF; file[at + k + 1] = 0xDC; }
+    string why = atLimit(file: file, grey: false, most: DecodeOptions.defaults().limits.maxBytes, fits: false);
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name} made 65,500 by 65,500", why: why); }
+}
+
+// What a decode allocates by the file (§ Decided, 2), each worked out by hand: every block an interleaved scan codes, 64
+// samples of a byte, and in a file of several scans its 64 coefficients of two bytes too; a row of up to four components
+// at the image's width; and the image.
+fn void limitCases(ref Run run) {
+    // 3 by 2 blocks, 384; a row, 68; 17 * 13 pixels of 4 bytes, 884, or kept grey of 1, 221
+    limitOne(run: ref run, name: "grey-17x13.jpg", grey: false, need: 384 + 68 + 884);
+    limitOne(run: ref run, name: "grey-17x13.jpg", grey: true, need: 384 + 68 + 221);
+    // 3 by 2 MCUs of 4 luma blocks and a block of each chroma, 36 blocks, 2304; a row, 132; 33 * 29 pixels, 3828
+    limitOne(run: ref run, name: "ycc420-33x29.jpg", grey: false, need: 2304 + 132 + 3828);
+    // the same blocks, with their coefficients, 4608: progressive, and sequential in three scans
+    limitOne(run: ref run, name: "ycc420-33x29-progressive.jpg", grey: false, need: 2304 + 4608 + 132 + 3828);
+    limitOne(run: ref run, name: "ycc420-33x29-sequential-each.jpg", grey: false, need: 2304 + 4608 + 132 + 3828);
+    // a grey progressive file, 5 by 4 blocks, 1280, and their coefficients, 2560
+    limitOne(run: ref run, name: "grey-33x29-progressive.jpg", grey: true, need: 1280 + 2560 + 132 + 957);
+    vast(run: ref run, name: "grey-17x13.jpg");
+    vast(run: ref run, name: "ycc420-33x29.jpg");
+    vast(run: ref run, name: "ycc420-33x29-progressive.jpg");
+}
+
 fn void jpegDecodeCases(ref Run run) {
     afterScanCases(run: ref run);
     Table t = Table.make();
@@ -419,26 +492,7 @@ fn void jpegDecodeCases(ref Run run) {
             cutCount = cutCount + 1;
         }
     }
-    // a limit below what the decode holds refuses it as `Limit` (decision 2): here the image's own samples, without the
-    // component's it decodes them from
-    Result<DynamicArray<uint8>, IoError> small = readFile(path: "fixtures/jpeg/grey-17x13.jpg");
-    DynamicArray<uint8> file = match (give small) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
-    DecodeOptions tight = DecodeOptions.defaults();
-    tight.limits.maxBytes = 17 * 13 * 4;
-    DecodeRequest r = request(bytes: file.view(), options: tight);
-    DecodeStatus s = r.poll();
-    ImageErrorKind kind = match (give s) {
-        case Failed(error: e): e.kind();
-        case Ready(image: img): ImageErrorKind::Samples;
-        case Pending: ImageErrorKind::Samples;
-    };
-    ImageErrorKind wanted = onWeb() ? ImageErrorKind::Unsupported : ImageErrorKind::Limit;
-    if (kind == wanted) { run.pass(); }
-    else {
-        string got = kind.name();
-        string want = wanted.name();
-        run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
-    }
+    limitCases(run: ref run);
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
     if (reachedCount == 72) { run.pass(); }
     else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 72 named are fixtures"); }

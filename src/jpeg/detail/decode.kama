@@ -539,37 +539,33 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     FixedArray<isize> wide = FixedArray.make(size: 4);
     FixedArray<isize> tall = FixedArray.make(size: 4);
     FixedArray<isize> padAcross = FixedArray.make(size: 4);
-    FixedArray<isize> planeAt = FixedArray.make(size: 4);
     FixedArray<isize> stride = FixedArray.make(size: 4);
-    isize planeBytes = 0;
+    int64 inBlocks = 0;
     for (isize c = 0; c < n; c = c + 1) {
         wide[c] = roundUp(a: width * f.across[c], b: maxAcross * 8);
         tall[c] = roundUp(a: height * f.down[c], b: maxDown * 8);
         padAcross[c] = mcusAcross * f.across[c];
-        planeAt[c] = planeBytes;
         stride[c] = padAcross[c] * 8;
-        planeBytes = planeBytes + stride[c] * mcusDown * f.down[c] * 8;
+        inBlocks = inBlocks + cast<int64>(stride[c]) * cast<int64>(mcusDown * f.down[c] * 8);
     }
     // a progressive file, or one whose first scan holds some of its components alone (has_multiple_scans), holds every
     // component's coefficients until its last scan, as jdcoefct.c's whole-image buffer does, every block an interleaved
     // scan codes among them; a file of one scan is turned to samples block by block (decompress_onepass)
     bool multi = progressive || inScan < n;
-    FixedArray<isize> coefAt = FixedArray.make(size: 4);
-    isize coefCount = 0;
-    if (multi) {
-        for (isize c = 0; c < n; c = c + 1) {
-            coefAt[c] = coefCount;
-            coefCount = coefCount + padAcross[c] * mcusDown * f.down[c] * 64;
-        }
-    }
     bool grey = options.keepGrey && n == 1;
     isize channels = grey ? 1 : 4;
-    // what the decode holds at once: the components' coefficients and samples, a row of each upsampled, and the image's
-    int64 need = cast<int64>(planeBytes) + 2 * cast<int64>(coefCount) + cast<int64>(4 * width)
+    // what the decode holds at once, by the file: every block's 64 samples, and where every scan is held first its 64
+    // coefficients, a row of each component upsampled, and the image's samples; counted in 64 bits, which the largest
+    // frame passes 32 of, and refused before any is allocated, past the limit or past what an index reaches
+    int64 need = inBlocks * (multi ? 3 : 1) + cast<int64>(4 * width)
                  + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
-    if (need > options.limits.maxBytes) { return refuse(kind: ImageErrorKind::Limit, at: sof); }
-    FixedArray<uint8> planes = FixedArray.make(size: planeBytes);
-    FixedArray<int16> coefs = FixedArray.make(size: coefCount);
+    Optional<isize> reached = try cast<isize>(need);
+    if (need > options.limits.maxBytes || reached.isNone()) { return refuse(kind: ImageErrorKind::Limit, at: sof); }
+    // where each component's samples start, and its coefficients
+    FixedArray<isize> planeAt = FixedArray.make(size: 4);
+    for (isize c = 1; c < n; c = c + 1) { planeAt[c] = planeAt[c - 1] + stride[c - 1] * mcusDown * f.down[c - 1] * 8; }
+    FixedArray<uint8> planes = FixedArray.make(size: cast<isize>(inBlocks));
+    FixedArray<int16> coefs = FixedArray.make(size: multi ? cast<isize>(inBlocks) : 0);
     FixedArray<int16> block = FixedArray.make(size: 64);
     // each component's quantization table, latched at its first scan (jdinput.c's latch_quant_tables), and its
     // progression (coef_bits): for each coefficient in zigzag order, -1 where no scan has sent it, else the Al its last
@@ -665,7 +661,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                             if (multi && !left) {
                                 fits = unit(pass: pass, r: ref r, bytes: bytes, t: f.huff, dc: dcOf[i], ac: acOf[i], band: band,
                                             last: ref dcLast, eobrun: ref eobrun, coefs: ref coefs,
-                                            at: coefAt[c] + (by * padAcross[c] + bx) * 64);
+                                            at: planeAt[c] + (by * padAcross[c] + bx) * 64);
                             }
                             if (!multi) {
                                 for (isize k = 0; k < 64; k = k + 1) { block[k] = 0; }
@@ -750,12 +746,12 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                     for (isize col = 0; col < wide[c]; col = col + 1) {
                         isize out = planeAt[c] + row * 8 * stride[c] + col * 8;
                         if (smooth) {
-                            smoothed(coefs: coefs, from: coefAt[c], across: padAcross[c], lastCol: wide[c] - 1, above2: above2,
+                            smoothed(coefs: coefs, from: planeAt[c], across: padAcross[c], lastCol: wide[c] - 1, above2: above2,
                                      above: above, row: row, below: below, below2: below2, col: col, bits: coefBits,
                                      b0: known, quant: quant, q0: c * 64, ws: ref ws);
                             idctBlock(coef: ws, c0: 0, quant: quant, q0: c * 64, out: ref planes, at: out, stride: stride[c]);
                         } else {
-                            idctBlock(coef: coefs, c0: coefAt[c] + (row * padAcross[c] + col) * 64, quant: quant,
+                            idctBlock(coef: coefs, c0: planeAt[c] + (row * padAcross[c] + col) * 64, quant: quant,
                                       q0: c * 64, out: ref planes, at: out, stride: stride[c]);
                         }
                     }

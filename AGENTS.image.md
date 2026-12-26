@@ -57,7 +57,9 @@ refusals to libjpeg-turbo, each at its byte: an Adobe transform past 1, read onc
 progression; and a Huffman table a scan needs and the file does not define. Its last two items are held on scans
 derive-jpeg writes whole, as cjpeg never writes them: an end-of-band run past a restart marker, and a band's first AC
 scan sent twice. Step 7c was decided and built the same day (§ Decided, 9): with `partial`, every cut of every sound
-fixture gives libjpeg-turbo's picture and says whether any of it is missing.
+fixture gives libjpeg-turbo's picture and says whether any of it is missing. Step 7d holds the limits: what each kind of
+file needs, worked out by hand, decoded within and refused a byte under. The count is kept in 64 bits, which a 32-bit
+native host needs; no leg here is one, so that is unproved by a run.
 
 ## Decided
 
