@@ -19,7 +19,8 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **KTX2's header** (IMG-14's fourth part, 2026-12-21): read as libktx reads it before its pixels, its DFD and
   key/value data with it, as Godot 4 refuses it;
 - **JPEG decoding, begun** (IMG-4, 2026-12-25, kama 0.9.1232): a decode request, the one shape of a decode on every
-  leg, and natively a decoder of one-component sequential files, libjpeg-turbo 3.2.2's samples byte for byte.
+  leg, and natively a decoder of one-scan sequential files of one component or three at 4:4:4, libjpeg-turbo 3.2.2's
+  samples byte for byte.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -303,20 +304,23 @@ no pixel. Nothing it reads allocates with the file, so it takes no options.
 libjpeg-turbo 3.2.2 at the browsers' settings (`JDCT_ISLOW`), so its samples are libjpeg-turbo's byte for byte. On the
 web it is refused as `Unsupported`, and the native decoder adds nothing to a web build.
 
-- **Decoded:** one component, sequential (SOF0 or SOF1), 8 bits, its quantization tables of 8 or 16 bits a multiplier,
-  any Huffman tables a file defines, and the standard's (K.3) in slots 0 and 1 where it defines none, as
-  libjpeg-turbo's `jinit_huff_decoder` installs them. Its blocks past the image's edge are decoded and cut away. It
-  decodes to `Rgba8Unorm`, grey in each colour channel and an opaque alpha, or with `keepGrey` to `R8Unorm`; alpha
-  `Opaque`, and the colour space `colorSpace()` of its header.
+- **Decoded:** one component, or three at 4:4:4, in one sequential scan (SOF0 or SOF1) at 8 bits, its quantization
+  tables of 8 or 16 bits a multiplier, any Huffman tables a file defines, and the standard's (K.3) in slots 0 and 1
+  where it defines none, as libjpeg-turbo's `jinit_huff_decoder` installs them. Its blocks past the image's edge are
+  decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
+  JFIF APP0 is YCbCr; else an Adobe APP14's transform, 0 RGB and 1 YCbCr; else component ids `R`, `G` and `B` are RGB
+  and any others YCbCr. YCbCr becomes RGB in libjpeg-turbo's fixed point. It decodes to `Rgba8Unorm` with an opaque
+  alpha, grey in each colour channel, or a grey file with `keepGrey` to `R8Unorm`; alpha `Opaque`, and the colour space
+  `colorSpace()` of its header.
 - **Refused:** what its header read refuses, then, each at its byte and naming no chunk:
 
   | kind | when |
   |---|---|
-  | `Unsupported` | arithmetic coding, a lossless file, 12 bits, three or four components, a progressive file, a restart interval, a marker read_markers does not know |
+  | `Unsupported` | arithmetic coding, a lossless file, 12 bits, four components, chroma sampled below the image's own, a scan of some components alone, a progressive file, a restart interval, a marker read_markers does not know |
   | `Truncated` | the file ends in a segment, a scan or before EOI |
   | `ChunkType` | a byte that is no marker's where a marker starts |
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan |
-  | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and 0, a component's quantization table undefined at its scan |
+  | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and 0, a component's quantization table undefined at its scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components |
   | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker |
   | `Limit` | the image's samples and the component's, past `maxBytes`, before either is allocated |
 
@@ -465,7 +469,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded. 2,868 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded. 2,896 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -503,9 +507,9 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
-- **JPEG decoding** (`tests/src/jpegdecode.kama`): each of the 23 fixtures of `tests/fixtures/jpeg/`, which
+- **JPEG decoding** (`tests/src/jpegdecode.kama`): each of the 30 fixtures of `tests/fixtures/jpeg/`, which
   `tools/reference/jpeg.sh` writes with libjpeg-turbo 3.2.2's `cjpeg` from images `craft-jpeg.mjs` draws, or derives
-  from another (`derive-jpeg.mjs`), held to libjpeg-turbo's size, format and samples (their CRC-32) as
+  from another by editing its markers (`derive-jpeg.mjs`), the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their CRC-32) as
   `expected-jpeg.c` decodes it, and with `keepGrey` to its grey samples where it is one component; each answered at its
   first poll natively and `Taken` at the next; a fixture of a kind the decoder does not reach yet refused as
   `Unsupported`, and on the web every one; a limit below the image's own samples refused as `Limit`.

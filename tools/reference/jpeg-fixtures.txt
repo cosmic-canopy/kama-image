@@ -10,9 +10,18 @@ grey-17x13-standard-tables    grey-17x13.jpg      strip-dht
 grey-33x29-q100               grey-33x29.pgm      -quality 100
 grey-33x29-q30                grey-33x29.pgm      -quality 30
 grey-33x29-optimized          grey-33x29.pgm      -quality 75 -optimize
-# step 3, three components at 4:4:4
+# step 3, three components at 4:4:4, and the colour model as libjpeg-turbo's default_decompress_parms reads it: JFIF
+# is YCbCr; else an Adobe marker's transform, 0 RGB and 1 YCbCr; else ids 1, 2 and 3 are YCbCr, 'R', 'G' and 'B' RGB,
+# and any other YCbCr
 ycc444-17x13                  colour-17x13.ppm    -quality 75 -sample 1x1
 ycc444-33x29-q90              colour-33x29.ppm    -quality 90 -sample 1x1
+ycc444-17x13-ids              ycc444-17x13.jpg    strip-app0
+ycc444-17x13-adobe1           ycc444-17x13.jpg    strip-app0,adobe-1
+ycc444-17x13-adobe0           ycc444-17x13.jpg    strip-app0,adobe-0
+rgb444-17x13                  colour-17x13.ppm    -quality 75 -rgb
+rgb444-17x13-ids              rgb444-17x13.jpg    strip-app14
+rgb444-17x13-ids-other        rgb444-17x13.jpg    strip-app14,renumber
+rgb444-17x13-jfif             rgb444-17x13.jpg    add-jfif
 # step 4, subsampled chroma, each sampling cjpeg writes
 ycc422-33x29                  colour-33x29.ppm    -quality 75 -sample 2x1
 ycc420-33x29                  colour-33x29.ppm    -quality 75 -sample 2x2

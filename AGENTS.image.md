@@ -46,8 +46,9 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
 follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
-started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 and 2 are built the same day: the reference
-(`tools/reference/jpeg.sh`) and the decode request, natively a decoder of one-component sequential files.
+started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 3 are built the same day: the reference
+(`tools/reference/jpeg.sh`), the decode request, and natively a decoder of one-scan sequential files of one component
+or three at 4:4:4.
 
 ## Decided
 
@@ -427,6 +428,10 @@ started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 and 2 are b
      - **The IDCT's arithmetic is libjpeg-turbo's on a 64-bit host:** JLONG is 64 bits and its `int`s are kept to their
        low 32, so a damaged file's out-of-range coefficient gives libjpeg-turbo's sample and never traps; `MULTIPLIER`
        is `int`, as libjpeg-turbo builds without SIMD (`jmorecfg.h:371-377`).
+     - **Step 3's colour model is default_decompress_parms' guess** (`jdapimin.c:139-194`), each branch held by a
+       fixture whose markers `derive-jpeg.mjs` edits, so each reads wrong under any other guess; an Adobe transform
+       past 1 on three components, which libjpeg-turbo warns of and reads as YCbCr (`JWRN_ADOBE_XFORM`), is refused,
+       for step 7 to settle with the three below.
      - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
        0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
        all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed

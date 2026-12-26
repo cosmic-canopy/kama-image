@@ -7,9 +7,10 @@
 // get_dht, get_dri), the scan header (get_sos) and its entropy-coded data, block by block (jdhuff.c's decode_mcu_slow),
 // each block dequantized and turned to samples (idct.kama), then the markers after the scan to EOI.
 //
-// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's step 2: one component, sequential, with no restart interval.
-// Three components, a restart interval and a progressive file are refused as `Unsupported` until their steps land;
-// arithmetic coding and 12 bits are refused on every leg, and CMYK, YCCK and lossless are IMG-15's.
+// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 and 3: one component or three at 4:4:4, in one sequential
+// scan, with no restart interval. Subsampled chroma, a restart interval, a sequential file of several scans and a
+// progressive file are refused as `Unsupported` until their steps land; arithmetic coding and 12 bits are refused on
+// every leg, and CMYK, YCCK and lossless are IMG-15's.
 
 import {
     std::collections::ConstView, std::collections::FixedArray,
@@ -41,11 +42,16 @@ type resource Frame {
     FixedArray<isize> across;
     FixedArray<isize> down;
     FixedArray<isize> table;
+    // examine_app0's JFIF and examine_app14's Adobe marker, its transform, and where it is
+    bool sawJfif = false;
+    bool sawAdobe = false;
+    isize transform = 0;
+    isize adobeAt = 0;
 
-    friend decode[huff, restart, count, ids, across, down, table, quant, quantDefined];
+    friend decode[huff, restart, count, ids, across, down, table, quant, quantDefined, sawJfif, sawAdobe, transform, adobeAt];
     friend readDqt[quant, quantDefined];
     friend readDht[huff];
-    friend tableOrSkip[restart];
+    friend tableOrSkip[restart, sawJfif, sawAdobe, transform, adobeAt];
 
     public ctor make() {
         this.quant = FixedArray.make(size: 4 * 64);
@@ -142,6 +148,17 @@ fn Result<isize, ImageError> tableOrSkip(ConstView<uint8> b, uint8 code, isize a
         if (length != 4) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at)); }
         f.restart = be16(b: b, at: at + 2);
     }
+    // examine_app0 and examine_app14, on the first 14 bytes of an APP0 or APP14's data
+    isize d = at + 2;
+    if (code == 0xE0 && length - 2 >= 14 && b[d] == 0x4A && b[d + 1] == 0x46 && b[d + 2] == 0x49 && b[d + 3] == 0x46 && b[d + 4] == 0) {
+        f.sawJfif = true;
+    }
+    if (code == 0xEE && length - 2 >= 12 && b[d] == 0x41 && b[d + 1] == 0x64 && b[d + 2] == 0x6F && b[d + 3] == 0x62
+        && b[d + 4] == 0x65) {
+        f.sawAdobe = true;
+        f.transform = cast<isize>(b[d + 11]);
+        f.adobeAt = d + 11;
+    }
     match (wrong) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
     return Result::Ok(value: at + length);
 }
@@ -158,23 +175,55 @@ fn bool frameMarker(uint8 code) {
            || (code >= 0xCD && code <= 0xCF);
 }
 
+// One block's coefficients from the scan, into `coef` (cleared first), as decode_mcu_slow reads them: F.2.2.1, the
+// DC coefficient's difference added to the component's last, then F.2.2.2, the AC coefficients in their order.
+fn void readBlock(ref BitReader r, ConstView<uint8> bytes, const ref HuffTables t, isize dc, isize ac, ref int32 last,
+                  ref FixedArray<int16> coef) {
+    for (isize k = 0; k < 64; k = k + 1) { coef[k] = 0; }
+    int32 s = t.decode(r: ref r, bytes: bytes, slot: dc);
+    if (s != 0) { s = extend(bits: r.bits(bytes: bytes, size: s), size: s); }
+    last = wrappingAddI32(a: last, b: s);
+    coef[0] = truncate<int16>(last);
+    isize k = 1;
+    while (k < 64) {
+        int32 rs = t.decode(r: ref r, bytes: bytes, slot: 4 + ac);
+        int32 run = rs >> 4;
+        int32 size = rs & 15;
+        if (size != 0) {
+            k = k + cast<isize>(run);
+            int32 v = extend(bits: r.bits(bytes: bytes, size: size), size: size);
+            coef[cast<isize>(NATURAL[k])] = truncate<int16>(v);
+        } else {
+            if (run != 15) { break; }
+            k = k + 15;
+        }
+        k = k + 1;
+    }
+}
+
+fn uint8 clamped(int64 v) { return v < 0 ? 0 : (v > 255 ? 255 : truncate<uint8>(v)); }
+
 fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
     Result<JpegHeader, ImageError> hr = readHeader(bytes: bytes);
     JpegHeader h = match (hr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
     isize sof = cast<isize>(h.frameOffset());
     // refused on every leg, as both browsers' libjpeg-turbo refuses them; IMG-15's; then the steps not yet built
-    if (h.arithmetic() || h.lossless() || h.bitDepth() != 8 || h.components() != 1 || h.progressive()) {
+    if (h.arithmetic() || h.lossless() || h.bitDepth() != 8 || h.components() == 4 || h.progressive()) {
         return refuse(kind: ImageErrorKind::Unsupported, at: sof);
     }
     Frame f = Frame.make();
     // the frame header's components, as readHeader checked them: its length, count and sampling factors
     f.count = h.components();
+    isize maxAcross = 1;
+    isize maxDown = 1;
     for (isize i = 0; i < f.count; i = i + 1) {
         isize c = sof + 10 + 3 * i;
         f.ids[i] = cast<isize>(bytes[c]);
         f.across[i] = cast<isize>(bytes[c + 1] >> 4);
         f.down[i] = cast<isize>(bytes[c + 1] & 15);
         f.table[i] = cast<isize>(bytes[c + 2]);
+        if (f.across[i] > maxAcross) { maxAcross = f.across[i]; }
+        if (f.down[i] > maxDown) { maxDown = f.down[i]; }
     }
     // every marker from the start to the scan, its tables read
     isize at = 2;
@@ -203,6 +252,20 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
         }
     }
     if (f.restart != 0) { return refuse(kind: ImageErrorKind::Unsupported, at: scan - 2); }
+    isize n = f.count;
+    // the colour model, as default_decompress_parms guesses it: JFIF is YCbCr; else an Adobe marker's transform, 0 RGB
+    // and 1 YCbCr, where libjpeg-turbo warns of any other (JWRN_ADOBE_XFORM); else ids 'R', 'G' and 'B' are RGB, and
+    // any others YCbCr
+    bool rgb = false;
+    if (n == 3) {
+        if (f.sawJfif) { rgb = false; }
+        else if (f.sawAdobe) {
+            if (f.transform > 1) { return refuse(kind: ImageErrorKind::Header, at: f.adobeAt); }
+            rgb = f.transform == 0;
+        } else {
+            rgb = f.ids[0] == 82 && f.ids[1] == 71 && f.ids[2] == 66;
+        }
+    }
 
     // get_sos: its length, its components, each a frame component named once, and its tables
     Result<isize, ImageError> sr = segmentLength(b: bytes, at: scan);
@@ -210,72 +273,121 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     if (scanLength < 3) { return refuse(kind: ImageErrorKind::Header, at: scan); }
     isize inScan = cast<isize>(bytes[scan + 2]);
     if (scanLength != inScan * 2 + 6 || inScan < 1 || inScan > 4) { return refuse(kind: ImageErrorKind::Header, at: scan); }
-    isize id = cast<isize>(bytes[scan + 3]);
-    isize tables = cast<isize>(bytes[scan + 4]);
-    if (inScan != 1 || id != f.ids[0]) { return refuse(kind: ImageErrorKind::Header, at: scan + 3); }
+    // a sequential file of several scans, each of some components, is decoded as a progressive one is (step 6)
+    if (inScan != n) { return refuse(kind: ImageErrorKind::Unsupported, at: scan + 2); }
+    // each of the scan's components, as get_sos finds it: the first frame component of its id from the scan's own
+    // place on (`!cinfo->cur_comp_info[ci]`), never one the scan named already (JERR_BAD_COMPONENT_ID)
+    FixedArray<isize> inFrame = FixedArray.make(size: 4);
+    FixedArray<isize> dcOf = FixedArray.make(size: 4);
+    FixedArray<isize> acOf = FixedArray.make(size: 4);
+    for (isize i = 0; i < inScan; i = i + 1) {
+        isize cc = cast<isize>(bytes[scan + 3 + 2 * i]);
+        isize found = -1;
+        for (isize ci = i; ci < n && ci < 4 && found < 0; ci = ci + 1) { if (f.ids[ci] == cc) { found = ci; } }
+        for (isize pi = 0; pi < i; pi = pi + 1) { if (inFrame[pi] == found) { found = -1; } }
+        if (found < 0) { return refuse(kind: ImageErrorKind::Header, at: scan + 3 + 2 * i); }
+        inFrame[i] = found;
+        isize tables = cast<isize>(bytes[scan + 4 + 2 * i]);
+        dcOf[i] = tables >> 4;
+        acOf[i] = tables & 15;
+    }
     isize spectral = scan + 3 + 2 * inScan;
     // Ss, Se, Ah and Al of a sequential scan, where libjpeg-turbo warns if they are not 0, 63, 0 and 0
     // (JWRN_NOT_SEQUENTIAL)
     if (bytes[spectral] != 0 || bytes[spectral + 1] != 63 || bytes[spectral + 2] != 0) {
         return refuse(kind: ImageErrorKind::Header, at: spectral);
     }
-    // the component's quantization table, latched at its first scan (jdinput.c's latch_quant_tables)
-    isize q = f.table[0];
-    if (q >= 4 || !f.quantDefined[q]) { return refuse(kind: ImageErrorKind::Header, at: sof + 12); }
-    FixedArray<int32> quant = FixedArray.make(size: 64);
-    for (isize k = 0; k < 64; k = k + 1) { quant[k] = f.quant[q * 64 + k]; }
+    // an interleaved scan's MCU holds at most 10 blocks (D_MAX_BLOCKS_IN_MCU, JERR_BAD_MCU_SIZE)
+    if (inScan > 1) {
+        isize blocks = 0;
+        for (isize i = 0; i < inScan; i = i + 1) { blocks = blocks + f.across[inFrame[i]] * f.down[inFrame[i]]; }
+        if (blocks > 10) { return refuse(kind: ImageErrorKind::Header, at: sof); }
+    }
+    // chroma sampled at less than the image's own is step 4's
+    for (isize i = 0; i < n; i = i + 1) {
+        if (f.across[i] != maxAcross || f.down[i] != maxDown) { return refuse(kind: ImageErrorKind::Unsupported, at: sof + 11 + 3 * i); }
+    }
+    // each component's quantization table, latched at its first scan (jdinput.c's latch_quant_tables)
+    FixedArray<int32> quant = FixedArray.make(size: 4 * 64);
+    for (isize i = 0; i < inScan; i = i + 1) {
+        isize c = inFrame[i];
+        isize q = f.table[c];
+        if (q >= 4 || !f.quantDefined[q]) { return refuse(kind: ImageErrorKind::Header, at: sof + 12 + 3 * c); }
+        for (isize k = 0; k < 64; k = k + 1) { quant[c * 64 + k] = f.quant[q * 64 + k]; }
+    }
     // its Huffman tables, the standard's in slots 0 and 1 where the file defines none (jinit_huff_decoder)
     f.huff.standard();
-    isize dc = tables >> 4;
-    isize ac = tables & 15;
-    if (dc >= 4 || !f.huff.has(slot: dc) || ac >= 4 || !f.huff.has(slot: 4 + ac)) {
-        return refuse(kind: ImageErrorKind::Header, at: scan + 4);
-    }
-    if (!f.huff.derive(slot: dc, dc: true) || !f.huff.derive(slot: 4 + ac, dc: false)) {
-        return refuse(kind: ImageErrorKind::Header, at: scan + 4);
+    for (isize i = 0; i < inScan; i = i + 1) {
+        isize dc = dcOf[i];
+        isize ac = acOf[i];
+        if (dc >= 4 || !f.huff.has(slot: dc) || ac >= 4 || !f.huff.has(slot: 4 + ac)) {
+            return refuse(kind: ImageErrorKind::Header, at: scan + 4 + 2 * i);
+        }
+        if (!f.huff.derive(slot: dc, dc: true) || !f.huff.derive(slot: 4 + ac, dc: false)) {
+            return refuse(kind: ImageErrorKind::Header, at: scan + 4 + 2 * i);
+        }
     }
 
-    // the blocks: every one the scan codes, past the image's edge too (jdinput.c's initial_setup)
+    // each component's samples, every block the scan codes, past the image's edge too: an interleaved scan's MCUs
+    // whole, and a lone component's blocks to its own edge (jdinput.c's initial_setup and per_scan_setup)
     isize width = h.width();
     isize height = h.height();
-    isize blocksAcross = roundUp(a: width * f.across[0], b: f.across[0] * 8);
-    isize blocksDown = roundUp(a: height * f.down[0], b: f.down[0] * 8);
-    isize stride = blocksAcross * 8;
-    bool grey = options.keepGrey;
+    isize mcusAcross = roundUp(a: width, b: maxAcross * 8);
+    isize mcusDown = roundUp(a: height, b: maxDown * 8);
+    FixedArray<isize> planeAt = FixedArray.make(size: 4);
+    FixedArray<isize> stride = FixedArray.make(size: 4);
+    isize planeBytes = 0;
+    for (isize c = 0; c < n; c = c + 1) {
+        planeAt[c] = planeBytes;
+        stride[c] = mcusAcross * f.across[c] * 8;
+        planeBytes = planeBytes + stride[c] * mcusDown * f.down[c] * 8;
+    }
+    bool grey = options.keepGrey && n == 1;
     isize channels = grey ? 1 : 4;
-    // what the decode holds at once: the component's samples and the image's
-    int64 need = cast<int64>(stride) * cast<int64>(blocksDown * 8) + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
+    // what the decode holds at once: the components' samples and the image's
+    int64 need = cast<int64>(planeBytes) + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
     if (need > options.limits.maxBytes) { return refuse(kind: ImageErrorKind::Limit, at: sof); }
-    FixedArray<uint8> plane = FixedArray.make(size: stride * blocksDown * 8);
+    FixedArray<uint8> planes = FixedArray.make(size: planeBytes);
     FixedArray<int16> coef = FixedArray.make(size: 64);
+    FixedArray<int32> last = FixedArray.make(size: 4);
     BitReader r = BitReader.at(first: scan + scanLength);
-    int32 last = 0;
-    for (isize by = 0; by < blocksDown; by = by + 1) {
-        for (isize bx = 0; bx < blocksAcross; bx = bx + 1) {
-            for (isize k = 0; k < 64; k = k + 1) { coef[k] = 0; }
-            // F.2.2.1, the DC coefficient's difference; F.2.2.2, the AC coefficients
-            int32 s = f.huff.decode(r: ref r, bytes: bytes, slot: dc);
-            if (s != 0) { s = extend(bits: r.bits(bytes: bytes, size: s), size: s); }
-            last = wrappingAddI32(a: last, b: s);
-            coef[0] = truncate<int16>(last);
-            isize k = 1;
-            while (k < 64) {
-                int32 rs = f.huff.decode(r: ref r, bytes: bytes, slot: 4 + ac);
-                int32 run = rs >> 4;
-                int32 size = rs & 15;
-                if (size != 0) {
-                    k = k + cast<isize>(run);
-                    int32 v = extend(bits: r.bits(bytes: bytes, size: size), size: size);
-                    coef[cast<isize>(NATURAL[k])] = truncate<int16>(v);
-                } else {
-                    if (run != 15) { break; }
-                    k = k + 15;
-                }
-                k = k + 1;
+    if (inScan == 1) {
+        isize c = inFrame[0];
+        isize blocksAcross = roundUp(a: width * f.across[c], b: maxAcross * 8);
+        isize blocksDown = roundUp(a: height * f.down[c], b: maxDown * 8);
+        for (isize by = 0; by < blocksDown; by = by + 1) {
+            for (isize bx = 0; bx < blocksAcross; bx = bx + 1) {
+                int32 dcLast = last[0];
+                readBlock(r: ref r, bytes: bytes, t: f.huff, dc: dcOf[0], ac: acOf[0], last: ref dcLast, coef: ref coef);
+                last[0] = dcLast;
+                if (r.bad()) { return refuse(kind: ImageErrorKind::Data, at: r.position()); }
+                if (r.overran()) { return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end()); }
+                idctBlock(coef: coef, c0: 0, quant: quant, q0: c * 64, out: ref planes,
+                          at: planeAt[c] + by * 8 * stride[c] + bx * 8, stride: stride[c]);
             }
-            if (r.bad()) { return refuse(kind: ImageErrorKind::Data, at: r.position()); }
-            if (r.overran()) { return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end()); }
-            idctBlock(coef: coef, c0: 0, quant: quant, q0: 0, out: ref plane, at: by * 8 * stride + bx * 8, stride: stride);
+        }
+    } else {
+        for (isize my = 0; my < mcusDown; my = my + 1) {
+            for (isize mx = 0; mx < mcusAcross; mx = mx + 1) {
+                for (isize i = 0; i < inScan; i = i + 1) {
+                    isize c = inFrame[i];
+                    for (isize v = 0; v < f.down[c]; v = v + 1) {
+                        for (isize u = 0; u < f.across[c]; u = u + 1) {
+                            int32 dcLast = last[i];
+                            readBlock(r: ref r, bytes: bytes, t: f.huff, dc: dcOf[i], ac: acOf[i], last: ref dcLast, coef: ref coef);
+                            last[i] = dcLast;
+                            if (r.bad()) { return refuse(kind: ImageErrorKind::Data, at: r.position()); }
+                            if (r.overran()) {
+                                return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end());
+                            }
+                            isize row = (my * f.down[c] + v) * 8;
+                            isize col = (mx * f.across[c] + u) * 8;
+                            idctBlock(coef: coef, c0: 0, quant: quant, q0: c * 64, out: ref planes,
+                                      at: planeAt[c] + row * stride[c] + col, stride: stride[c]);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -302,19 +414,39 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
         }
     }
 
-    // the image: its samples cut from the component's, grey kept (jdcolor.c's grayscale_convert) or as RGBA with an
-    // opaque alpha (gray_rgb_convert, to JCS_EXT_RGBA)
+    // the image, as jdcolor.c converts it to JCS_EXT_RGBA, an opaque alpha: grey in each colour channel
+    // (gray_rgb_convert), or kept grey (grayscale_convert); RGB as it is (rgb_rgb_convert); YCbCr in fixed point at 16
+    // bits, as build_ycc_rgb_table's FIX(1.40200), FIX(1.77200), FIX(0.71414) and FIX(0.34414) and ycc_rgb_convert's
+    // range limit give it
     FixedArray<uint8> samples = FixedArray.make(size: width * height * channels);
     for (isize y = 0; y < height; y = y + 1) {
         for (isize x = 0; x < width; x = x + 1) {
-            uint8 v = plane[y * stride + x];
             isize o = (y * width + x) * channels;
-            samples[o] = v;
-            if (!grey) {
-                samples[o + 1] = v;
-                samples[o + 2] = v;
-                samples[o + 3] = 255;
+            uint8 c0 = planes[planeAt[0] + y * stride[0] + x];
+            if (n == 1) {
+                samples[o] = c0;
+                if (!grey) {
+                    samples[o + 1] = c0;
+                    samples[o + 2] = c0;
+                    samples[o + 3] = 255;
+                }
+                continue;
             }
+            uint8 c1 = planes[planeAt[1] + y * stride[1] + x];
+            uint8 c2 = planes[planeAt[2] + y * stride[2] + x];
+            if (rgb) {
+                samples[o] = c0;
+                samples[o + 1] = c1;
+                samples[o + 2] = c2;
+            } else {
+                int64 luma = cast<int64>(c0);
+                int64 cb = cast<int64>(c1) - 128;
+                int64 cr = cast<int64>(c2) - 128;
+                samples[o] = clamped(v: luma + ((91881 * cr + 32768) >> 16));
+                samples[o + 1] = clamped(v: luma + ((0 - 22554 * cb + 32768 - 46802 * cr) >> 16));
+                samples[o + 2] = clamped(v: luma + ((116130 * cb + 32768) >> 16));
+            }
+            samples[o + 3] = 255;
         }
     }
     return Image.fromSamples8(width: width, height: height, format: grey ? PixelFormat::R8Unorm : PixelFormat::Rgba8Unorm,

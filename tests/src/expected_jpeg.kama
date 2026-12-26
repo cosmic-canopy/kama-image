@@ -24,6 +24,10 @@ fn void fillExpectedJpeg(ref Table t) {
     t.grey(name: "grey-33x29-restart2B.jpg", format: PixelFormat::R8Unorm, crc: 2510772970ui32);
     t.decoded(name: "grey-8x8.jpg", width: 8, height: 8, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2599399270ui32);
     t.grey(name: "grey-8x8.jpg", format: PixelFormat::R8Unorm, crc: 249338779ui32);
+    t.decoded(name: "rgb444-17x13-ids.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1961932372ui32);
+    t.decoded(name: "rgb444-17x13-ids-other.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 226278912ui32);
+    t.decoded(name: "rgb444-17x13-jfif.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 226278912ui32);
+    t.decoded(name: "rgb444-17x13.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1961932372ui32);
     t.decoded(name: "ycc411-33x29.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1861133056ui32);
     t.decoded(name: "ycc420-33x29.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 899126106ui32);
     t.decoded(name: "ycc420-33x29-progressive.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 899126106ui32);
@@ -34,6 +38,9 @@ fn void fillExpectedJpeg(ref Table t) {
     t.decoded(name: "ycc420-64x48-progressive.jpg", width: 64, height: 48, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2681372038ui32);
     t.decoded(name: "ycc422-33x29.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2642073165ui32);
     t.decoded(name: "ycc440-33x29.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 174913850ui32);
+    t.decoded(name: "ycc444-17x13-adobe0.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2346262418ui32);
+    t.decoded(name: "ycc444-17x13-adobe1.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
+    t.decoded(name: "ycc444-17x13-ids.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
     t.decoded(name: "ycc444-17x13.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
     t.decoded(name: "ycc444-33x29-progressive.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1028379045ui32);
     t.decoded(name: "ycc444-33x29-q90.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 4001453113ui32);

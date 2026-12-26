@@ -26,7 +26,11 @@ fn bool reached(const ref string name) {
     // standard's tables where the file defines none
     return name == "grey-8x8.jpg" || name == "grey-17x13.jpg" || name == "grey-33x29-q100.jpg"
            || name == "grey-33x29-q30.jpg" || name == "grey-33x29-optimized.jpg" || name == "grey-33x29-q5.jpg"
-           || name == "grey-17x13-standard-tables.jpg";
+           || name == "grey-17x13-standard-tables.jpg"
+           // step 3, three components at 4:4:4, and the colour model: JFIF, an Adobe marker's transform, the ids
+           || name == "ycc444-17x13.jpg" || name == "ycc444-33x29-q90.jpg" || name == "ycc444-17x13-ids.jpg"
+           || name == "ycc444-17x13-adobe1.jpg" || name == "ycc444-17x13-adobe0.jpg" || name == "rgb444-17x13.jpg"
+           || name == "rgb444-17x13-ids.jpg" || name == "rgb444-17x13-ids-other.jpg" || name == "rgb444-17x13-jfif.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -145,6 +149,6 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 7) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 7 named are fixtures"); }
+    if (reachedCount == 16) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 16 named are fixtures"); }
 }

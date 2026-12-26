@@ -1,28 +1,70 @@
-// A fixture made from another by an edit cjpeg cannot write: node derive-jpeg.mjs <in.jpg> <out.jpg> <edit>.
-// jpeg-fixtures.txt names the fixture it starts from as its source, and the edit as its options.
+// A fixture made from another by edits cjpeg cannot write: node derive-jpeg.mjs <in.jpg> <out.jpg> <edit>[,<edit>…].
+// jpeg-fixtures.txt names the fixture it starts from as its source, and the edits, in order, as its options. Each edit
+// changes the markers before the first scan and leaves the scan's data as it is.
 //
-//   strip-dht   every DHT segment before the first scan taken out, so the decoder installs the standard's tables in
-//               slots 0 and 1, as libjpeg-turbo's jinit_huff_decoder does for a Motion-JPEG frame. cjpeg writes the
-//               standard's tables unless it is asked to optimize them, so the fixture decodes as the one it came from.
+//   strip-dht    every DHT taken out, so the decoder installs the standard's tables in slots 0 and 1, as libjpeg-turbo's
+//                jinit_huff_decoder does for a Motion-JPEG frame. cjpeg writes the standard's tables unless it is
+//                asked to optimize them, so the fixture decodes as the one it came from.
+//   strip-app0   every APP0 (JFIF) taken out
+//   strip-app14  every APP14 (Adobe) taken out
+//   add-jfif     a JFIF APP0 written after SOI: version 1.01, no density unit, a density of 1 by 1
+//   adobe-0      an Adobe APP14 written after SOI, its transform 0 (no colour transform: RGB or CMYK)
+//   adobe-1      the same, its transform 1 (YCbCr)
+//   renumber     the frame's components and the scan's numbered 4, 5 and 6, which name no colour model
 import fs from 'node:fs';
 
-const [input, output, edit] = process.argv.slice(2);
+const [input, output, edits] = process.argv.slice(2);
 const b = fs.readFileSync(input);
 if (b[0] !== 0xff || b[1] !== 0xd8) throw new Error(`${input}: not a JPEG`);
 
-function stripDht(b) {
-    const kept = [b.subarray(0, 2)];
+// The segments before the first scan, each its marker code and its bytes (the marker included), and the rest from the
+// first SOS on.
+function split(b) {
+    const segments = [];
     let at = 2;
     for (;;) {
         if (b[at] !== 0xff) throw new Error(`${input}: no marker at ${at}`);
         const code = b[at + 1];
-        if (code === 0xda) { kept.push(b.subarray(at)); return Buffer.concat(kept); }
+        if (code === 0xda) return { segments, rest: Buffer.from(b.subarray(at)) };
         const length = (b[at + 2] << 8) | b[at + 3];
-        if (code !== 0xc4) kept.push(b.subarray(at, at + 2 + length));
+        segments.push({ code, bytes: Buffer.from(b.subarray(at, at + 2 + length)) });
         at += 2 + length;
     }
 }
 
-const edits = { 'strip-dht': stripDht };
-if (!edits[edit]) throw new Error(`derive-jpeg: no edit '${edit}'`);
-fs.writeFileSync(output, edits[edit](b));
+function join(f) { return Buffer.concat([Buffer.from([0xff, 0xd8]), ...f.segments.map((s) => s.bytes), f.rest]); }
+
+function without(code) { return (f) => ({ segments: f.segments.filter((s) => s.code !== code), rest: f.rest }); }
+
+function first(code, data) {
+    const bytes = Buffer.concat([Buffer.from([0xff, code, (data.length + 2) >> 8, (data.length + 2) & 0xff]), Buffer.from(data)]);
+    return (f) => ({ segments: [{ code, bytes }, ...f.segments], rest: f.rest });
+}
+
+const JFIF = [0x4a, 0x46, 0x49, 0x46, 0x00, 1, 1, 0, 0, 1, 0, 1, 0, 0];
+const adobe = (transform) => [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, transform];
+
+// The frame header's component ids and the first scan's, from 4.
+function renumber(f) {
+    const ids = new Map();
+    for (const s of f.segments) {
+        if (s.code >= 0xc0 && s.code <= 0xcf && s.code !== 0xc4 && s.code !== 0xc8 && s.code !== 0xcc) {
+            const n = s.bytes[9];
+            for (let i = 0; i < n; i++) { ids.set(s.bytes[10 + 3 * i], 4 + i); s.bytes[10 + 3 * i] = 4 + i; }
+        }
+    }
+    const n = f.rest[4];
+    for (let i = 0; i < n; i++) f.rest[5 + 2 * i] = ids.get(f.rest[5 + 2 * i]);
+    return f;
+}
+
+const known = {
+    'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
+    'add-jfif': first(0xe0, JFIF), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
+};
+let f = split(b);
+for (const edit of edits.split(',')) {
+    if (!known[edit]) throw new Error(`derive-jpeg: no edit '${edit}'`);
+    f = known[edit](f);
+}
+fs.writeFileSync(output, join(f));
