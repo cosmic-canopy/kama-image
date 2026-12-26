@@ -46,9 +46,9 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
 follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
-started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 4 are built the same day: the reference
+started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 5 are built the same day: the reference
 (`tools/reference/jpeg.sh`), the decode request, and natively a decoder of one-scan sequential files of one component
-or three, chroma subsampled at any whole factor.
+or three, chroma subsampled at any whole factor, with restart intervals.
 
 ## Decided
 
@@ -439,6 +439,13 @@ or three, chroma subsampled at any whole factor.
        (`jdmainct.c`'s `make_funny_pointers` and `set_bottom_pointers`), the last being the component's downsampled
        height's, never the blocks' padding. Held by a fixture for each method, two 4 samples wide among them, and one
        whose luma is the component upsampled.
+     - **Step 5's restart is process_restart's** (`jdhuff.c:512-542`, `jdmarker.c:1138-1164`): before each MCU once
+       an interval's are read, never after the scan's last, the bits left thrown away, the RSTn due read past with any
+       fill bytes before it (a fixture with two before each, derived by `derive-jpeg.mjs`), n counting 0 to 7 from the
+       scan's start, and every DC prediction 0. SOF1's 16-bit tables were step 2's, held at 4:2:0 by its fixture. A
+       whole byte left before the marker, another marker and the file's end are refused, where libjpeg-turbo warns
+       (`JWRN_EXTRANEOUS_DATA`, `JWRN_MUST_RESYNC`) and reads on, which step 7 holds with its fixtures, as it does
+       step 2's bad code and data cut short.
      - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
        0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
        all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed

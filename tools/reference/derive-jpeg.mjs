@@ -1,6 +1,7 @@
 // A fixture made from another by edits cjpeg cannot write: node derive-jpeg.mjs <in.jpg> <out.jpg> <edit>[,<edit>…].
 // jpeg-fixtures.txt names the fixture it starts from as its source, and the edits, in order, as its options. Each edit
-// changes the markers before the first scan and leaves the scan's data as it is.
+// changes the markers before the first scan and leaves the scan's data as it is, but fill-rst, which changes the first
+// scan's restart markers alone.
 //
 //   strip-dht    every DHT taken out, so the decoder installs the standard's tables in slots 0 and 1, as libjpeg-turbo's
 //                jinit_huff_decoder does for a Motion-JPEG frame. cjpeg writes the standard's tables unless it is
@@ -11,6 +12,8 @@
 //   adobe-0      an Adobe APP14 written after SOI, its transform 0 (no colour transform: RGB or CMYK)
 //   adobe-1      the same, its transform 1 (YCbCr)
 //   renumber     the frame's components and the scan's numbered 4, 5 and 6, which name no colour model
+//   fill-rst     two fill bytes 0xFF before each of the first scan's restart markers, as B.1.1.2 allows before any
+//                marker, which libjpeg-turbo reads past with no warning (next_marker, jpeg_fill_bit_buffer)
 import fs from 'node:fs';
 
 const [input, output, edits] = process.argv.slice(2);
@@ -58,9 +61,21 @@ function renumber(f) {
     return f;
 }
 
+function fillRst(f) {
+    const r = f.rest;
+    const start = 2 + ((r[2] << 8) | r[3]);
+    const out = [];
+    for (let i = 0; i < r.length; i++) {
+        if (i >= start && r[i] === 0xff && r[i + 1] >= 0xd0 && r[i + 1] <= 0xd7) out.push(0xff, 0xff);
+        out.push(r[i]);
+    }
+    return { segments: f.segments, rest: Buffer.from(out) };
+}
+
 const known = {
     'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
     'add-jfif': first(0xe0, JFIF), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
+    'fill-rst': fillRst,
 };
 let f = split(b);
 for (const edit of edits.split(',')) {

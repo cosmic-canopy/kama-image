@@ -20,6 +20,8 @@ fn void fillExpectedJpeg(ref Table t) {
     t.grey(name: "grey-33x29-q30.jpg", format: PixelFormat::R8Unorm, crc: 706872204ui32);
     t.decoded(name: "grey-33x29-q5.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2733908786ui32);
     t.grey(name: "grey-33x29-q5.jpg", format: PixelFormat::R8Unorm, crc: 2474665676ui32);
+    t.decoded(name: "grey-33x29-restart2B-fill.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 742506289ui32);
+    t.grey(name: "grey-33x29-restart2B-fill.jpg", format: PixelFormat::R8Unorm, crc: 2510772970ui32);
     t.decoded(name: "grey-33x29-restart2B.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 742506289ui32);
     t.grey(name: "grey-33x29-restart2B.jpg", format: PixelFormat::R8Unorm, crc: 2510772970ui32);
     t.decoded(name: "grey-8x8.jpg", width: 8, height: 8, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2599399270ui32);

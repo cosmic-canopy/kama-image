@@ -7,9 +7,9 @@
 // get_dht, get_dri), the scan header (get_sos) and its entropy-coded data, block by block (jdhuff.c's decode_mcu_slow),
 // each block dequantized and turned to samples (idct.kama), then the markers after the scan to EOI.
 //
-// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 to 4: one component or three, each sampled at any whole
-// factor of the image's, in one sequential scan, with no restart interval. A restart interval, a sequential file of
-// several scans and a progressive file are refused as `Unsupported` until their steps land; arithmetic coding and 12
+// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 to 5: one component or three, each sampled at any whole
+// factor of the image's, in one sequential scan, with a restart interval or none. A sequential file of several scans
+// and a progressive file are refused as `Unsupported` until their steps land; arithmetic coding and 12
 // bits are refused on every leg, and CMYK, YCCK and lossless are IMG-15's.
 
 import {
@@ -265,6 +265,22 @@ fn void upsampledRow(const ref FixedArray<uint8> planes, isize at, isize stride,
     for (isize x = 0; x < width; x = x + 1) { rows[into + x] = planes[from + x / hx]; }
 }
 
+// Before an MCU: where a restart interval's MCUs are all read, its restart marker read past, each DC prediction 0 and
+// the interval begun again (decode_mcu, process_restart). False where the marker is not there, as the reader's
+// `restart` finds it.
+fn bool restartIfDue(ref BitReader r, ConstView<uint8> bytes, isize interval, ref isize toGo, ref int32 due,
+                     ref FixedArray<int32> last) {
+    if (interval == 0) { return true; }
+    if (toGo == 0) {
+        if (!r.restart(bytes: bytes, expected: due)) { return false; }
+        due = (due + 1) & 7;
+        for (isize i = 0; i < 4; i = i + 1) { last[i] = 0; }
+        toGo = interval;
+    }
+    toGo = toGo - 1;
+    return true;
+}
+
 fn uint8 clamped(int64 v) { return v < 0 ? 0 : (v > 255 ? 255 : truncate<uint8>(v)); }
 
 fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
@@ -315,7 +331,6 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
             return refuse(kind: ImageErrorKind::Unsupported, at: here);
         }
     }
-    if (f.restart != 0) { return refuse(kind: ImageErrorKind::Unsupported, at: scan - 2); }
     isize n = f.count;
     // the colour model, as default_decompress_parms guesses it: JFIF is YCbCr; else an Adobe marker's transform, 0 RGB
     // and 1 YCbCr, where libjpeg-turbo warns of any other (JWRN_ADOBE_XFORM); else ids 'R', 'G' and 'B' are RGB, and
@@ -418,12 +433,18 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     FixedArray<int16> coef = FixedArray.make(size: 64);
     FixedArray<int32> last = FixedArray.make(size: 4);
     BitReader r = BitReader.at(first: scan + scanLength);
+    // the restart interval, in MCUs (jdhuff.c's restarts_to_go), and the restart marker due next, RST0 first
+    isize toGo = f.restart;
+    int32 due = 0;
     if (inScan == 1) {
         isize c = inFrame[0];
         isize blocksAcross = roundUp(a: width * f.across[c], b: maxAcross * 8);
         isize blocksDown = roundUp(a: height * f.down[c], b: maxDown * 8);
         for (isize by = 0; by < blocksDown; by = by + 1) {
             for (isize bx = 0; bx < blocksAcross; bx = bx + 1) {
+                if (!restartIfDue(r: ref r, bytes: bytes, interval: f.restart, toGo: ref toGo, due: ref due, last: ref last)) {
+                    return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end());
+                }
                 int32 dcLast = last[0];
                 readBlock(r: ref r, bytes: bytes, t: f.huff, dc: dcOf[0], ac: acOf[0], last: ref dcLast, coef: ref coef);
                 last[0] = dcLast;
@@ -436,6 +457,9 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     } else {
         for (isize my = 0; my < mcusDown; my = my + 1) {
             for (isize mx = 0; mx < mcusAcross; mx = mx + 1) {
+                if (!restartIfDue(r: ref r, bytes: bytes, interval: f.restart, toGo: ref toGo, due: ref due, last: ref last)) {
+                    return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end());
+                }
                 for (isize i = 0; i < inScan; i = i + 1) {
                     isize c = inFrame[i];
                     for (isize v = 0; v < f.down[c]; v = v + 1) {

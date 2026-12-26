@@ -268,6 +268,30 @@ type resource BitReader {
         return v;
     }
 
+    // A restart, between two restart intervals' MCUs (process_restart, read_restart_marker): the bits left thrown
+    // away, then RST`expected` read past, with any fill bytes 0xFF before it. False where a whole byte of data was
+    // left, or the marker found is another, or the file ended first: libjpeg-turbo warns of each and reads on
+    // (JWRN_EXTRANEOUS_DATA, JWRN_MUST_RESYNC), and `end()` is where, the marker's 0xFF or the file's length.
+    public fn bool restart(ConstView<uint8> bytes, int32 expected) {
+        bool spare = this.count >= 8;
+        while (!this.stopped) {
+            this.count = 0;
+            this.held = 0;
+            this.fill(bytes: bytes);
+            if (this.count > 0) { spare = true; }
+        }
+        this.count = 0;
+        this.held = 0;
+        if (this.fileEnded || spare) { return false; }
+        isize p = this.stopAt + 1;
+        while (bytes[p] == 0xFF) { p = p + 1; }
+        if (cast<int32>(bytes[p]) != 0xD0 + expected) { return false; }
+        this.next = p + 1;
+        this.stopped = false;
+        this.stopAt = -1;
+        return true;
+    }
+
     // Where the scan's data ends, once its last block is read: the marker after it, or the file's end.
     public fn isize finish(ConstView<uint8> bytes) {
         while (!this.stopped) {

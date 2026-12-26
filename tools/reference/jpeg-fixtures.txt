@@ -37,6 +37,7 @@ ycc422-two-rows-33x29         colour-33x29.ppm    -quality 75 -sample 2x2,1x2,1x
 ycc-luma-sampled-33x29        colour-33x29.ppm    -quality 75 -sample 1x1,2x1,2x1
 # step 5, restart intervals, and SOF1's 16-bit tables (a quality of 5 takes them past 255)
 grey-33x29-restart2B          grey-33x29.pgm      -quality 75 -restart 2B
+grey-33x29-restart2B-fill     grey-33x29-restart2B.jpg fill-rst
 ycc420-33x29-restart1         colour-33x29.ppm    -quality 75 -sample 2x2 -restart 1
 ycc444-33x29-restart3B        colour-33x29.ppm    -quality 75 -sample 1x1 -restart 3B
 grey-33x29-q5                 grey-33x29.pgm      -quality 5
