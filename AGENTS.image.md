@@ -46,9 +46,10 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
 follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
-started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 5 are built the same day: the reference
-(`tools/reference/jpeg.sh`), the decode request, and natively a decoder of one-scan sequential files of one component
-or three, chroma subsampled at any whole factor, with restart intervals.
+started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 6 are built the same day: the reference
+(`tools/reference/jpeg.sh`), the decode request, and natively a decoder of sequential files of one scan or several and
+of progressive files, of one component or three, chroma subsampled at any whole factor, with restart intervals and
+block smoothing.
 
 ## Decided
 
@@ -446,13 +447,30 @@ or three, chroma subsampled at any whole factor, with restart intervals.
        whole byte left before the marker, another marker and the file's end are refused, where libjpeg-turbo warns
        (`JWRN_EXTRANEOUS_DATA`, `JWRN_MUST_RESYNC`) and reads on, which step 7 holds with its fixtures, as it does
        step 2's bad code and data cut short.
+     - **Step 6 is jdphuff.c, jdcoefct.c and jdinput.c's:** a file is of several scans where it is progressive or its
+       first scan holds some of its components alone (`initial_setup`'s `has_multiple_scans`), and holds every
+       component's coefficients to its last scan, every block an interleaved scan codes, past the image's edge too,
+       stored. A sequential scan writes a block's DC coefficient and each AC coefficient not 0 into what the scans
+       before left, as `decode_mcu_slow` writes into the whole-image buffer. Each component's quantization table is
+       latched at its first scan, held by two fixtures `derive-jpeg.mjs` gives a DQT after the first scan. The standard
+       Huffman tables are a sequential file's alone, as `jinit_phuff_decoder` installs none. Block smoothing is
+       `smoothing_ok` and `decompress_smooth_data` term for term, each estimate's terms, gate and multiplier compared
+       with the C by script, and its quirk kept: an iMCU row's block rows are counted from that row's own count, so in
+       the last, where it has fewer real rows, the rows above it takes stop short, held at 4:2:0 on a 33 by 20 image
+       whose luma's last iMCU row has one real block row, its padded row's DC read from the interleaved DC scan's
+       dummy blocks. Within one `start_pass`, a table libjpeg-turbo refuses is refused before a warning it reads past
+       (`JWRN_NOT_SEQUENTIAL`, `JWRN_BOGUS_PROGRESSION`), since it reads on past the warning and refuses the table.
      - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
        0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
        all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed
        over, where libjpeg-turbo passes over those its bit buffer had read and warns of the rest
        (`jdmarker.c:925-927`, `JWRN_EXTRANEOUS_DATA`); and libjpeg-turbo's fast path reads a bad Huffman code as 0
        with no warning (`jdhuff.h:240-241`, taken while a block's worth of bytes is buffered, `jdhuff.c:783-785`),
-       where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file.
+       where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file; a
+       progression libjpeg-turbo warns of (`JWRN_BOGUS_PROGRESSION`), refused; a progressive file that defines no
+       Huffman table, refused as libjpeg-turbo refuses it; an end-of-band run past a restart marker, which cjpeg never
+       writes and `process_restart` ends; and for `partial`, the coefficient bits of the scan before the one cut short,
+       which `decompress_smooth_data` smooths that scan's rows with (`prev_coef_bits_latch`).
 
 ## Where the truth is
 

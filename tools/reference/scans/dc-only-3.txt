@@ -1,0 +1,2 @@
+# three components, their DC coefficients alone, interleaved, so the dummy blocks past the edge hold DC values
+0,1,2: 0 0 0 0;

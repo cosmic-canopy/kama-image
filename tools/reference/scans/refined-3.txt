@@ -1,0 +1,9 @@
+# successive approximation that stops short: luma AC 1 to 9 refined from Al 3 to 2, chroma AC at Al 2, the DC
+# coefficients refined from Al 2 to 1, luma AC 10 to 63 whole
+0,1,2: 0 0 0 2;
+0: 1 9 0 3;
+0: 1 9 3 2;
+1: 1 63 0 2;
+2: 1 63 0 2;
+0,1,2: 0 0 2 1;
+0: 10 63 0 0;

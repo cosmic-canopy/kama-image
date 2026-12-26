@@ -1,0 +1,171 @@
+// Block smoothing, as libjpeg-turbo 3.2.2's jdcoefct.c gives it to a progressive file: smoothing_ok decides it, and
+// decompress_smooth_data estimates a block's first coefficients from the DC coefficients of the 5 by 5 blocks about it,
+// each only where it is still 0 and not known to full precision (K.8, on a 5 by 5 window).
+
+import {
+    std::collections::FixedArray,
+};
+
+export { smoothingOk, smoothed };
+
+// smoothing_ok: every component's quantization table latched, its DC and first 9 AC multipliers nonzero, and its DC at
+// least partly known; then true only where some component's first 9 AC coefficients, in zigzag order, are not all
+// known to full precision. `bits` is libjpeg-turbo's coef_bits, 64 a component in zigzag order: -1 where no scan has
+// sent the coefficient, else the Al its last scan sent it at.
+fn bool smoothingOk(isize n, const ref FixedArray<bool> latched, const ref FixedArray<int32> quant,
+                    const ref FixedArray<int32> bits) {
+    bool useful = false;
+    for (isize c = 0; c < n; c = c + 1) {
+        if (!latched[c]) { return false; }
+        isize q = c * 64;
+        if (quant[q] == 0 || quant[q + 1] == 0 || quant[q + 8] == 0 || quant[q + 16] == 0 || quant[q + 9] == 0
+            || quant[q + 2] == 0 || quant[q + 3] == 0 || quant[q + 10] == 0 || quant[q + 17] == 0 || quant[q + 24] == 0) {
+            return false;
+        }
+        if (bits[c * 64] < 0) { return false; }
+        for (isize k = 1; k < 10; k = k + 1) { if (bits[c * 64 + k] != 0) { useful = true; } }
+    }
+    return useful;
+}
+
+// One estimate, as decompress_smooth_data computes each: `num` over the coefficient's multiplier times 256, rounded,
+// its magnitude kept below 2^Al where Al > 0, the bits a later scan would have sent, then taken to an int and to a
+// JCOEF as C takes them, keeping the low bits.
+fn int16 estimate(int64 num, int64 q, int32 al) {
+    int64 d = q << 8;
+    if (num >= 0) {
+        int32 pred = truncate<int32>(((q << 7) + num) / d);
+        if (al > 0 && pred >= (1 << al)) { pred = (1 << al) - 1; }
+        return truncate<int16>(pred);
+    }
+    int32 pred = truncate<int32>(((q << 7) - num) / d);
+    if (al > 0 && pred >= (1 << al)) { pred = (1 << al) - 1; }
+    return truncate<int16>(0 - cast<int64>(pred));
+}
+
+// The DC coefficient of the block at `row` and column `col`, clamped to the row's real columns, 0 to `lastCol`.
+fn int64 dcOf(const ref FixedArray<int16> coefs, isize from, isize across, isize lastCol, isize row, isize col) {
+    isize c = col < 0 ? 0 : (col > lastCol ? lastCol : col);
+    return cast<int64>(coefs[from + (row * across + c) * 64]);
+}
+
+// decompress_smooth_data's block at block row `row` and column `col` of a component's coefficients (from `from`,
+// `across` blocks a row, its real columns 0 to `lastCol`), into `ws`, its first coefficients estimated. `above2`,
+// `above`, `below` and `below2` are the rows decompress_smooth_data takes for the rows two and one above and one and two
+// below, each the nearest it has where the image ends. `bits` from `b0` is the component's coef_bits, and `quant` from
+// `q0` its latched multipliers, in natural order. Where no scan has sent any of the first 9 AC coefficients, the DC
+// coefficient is estimated too, and four more AC coefficients, from a Gaussian-like kernel.
+fn void smoothed(const ref FixedArray<int16> coefs, isize from, isize across, isize lastCol, isize above2, isize above,
+                 isize row, isize below, isize below2, isize col, const ref FixedArray<int32> bits, isize b0,
+                 const ref FixedArray<int32> quant, isize q0, ref FixedArray<int16> ws) {
+    isize at = from + (row * across + col) * 64;
+    for (isize k = 0; k < 64; k = k + 1) { ws[k] = coefs[at + k]; }
+    int64 dc01 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above2, col: col - 2);
+    int64 dc02 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above2, col: col - 1);
+    int64 dc03 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above2, col: col);
+    int64 dc04 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above2, col: col + 1);
+    int64 dc05 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above2, col: col + 2);
+    int64 dc06 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above, col: col - 2);
+    int64 dc07 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above, col: col - 1);
+    int64 dc08 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above, col: col);
+    int64 dc09 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above, col: col + 1);
+    int64 dc10 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: above, col: col + 2);
+    int64 dc11 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: row, col: col - 2);
+    int64 dc12 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: row, col: col - 1);
+    int64 dc13 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: row, col: col);
+    int64 dc14 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: row, col: col + 1);
+    int64 dc15 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: row, col: col + 2);
+    int64 dc16 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below, col: col - 2);
+    int64 dc17 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below, col: col - 1);
+    int64 dc18 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below, col: col);
+    int64 dc19 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below, col: col + 1);
+    int64 dc20 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below, col: col + 2);
+    int64 dc21 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below2, col: col - 2);
+    int64 dc22 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below2, col: col - 1);
+    int64 dc23 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below2, col: col);
+    int64 dc24 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below2, col: col + 1);
+    int64 dc25 = dcOf(coefs: coefs, from: from, across: across, lastCol: lastCol, row: below2, col: col + 2);
+
+    // DC interpolation only where no scan has sent any of the first 9 AC coefficients
+    bool changeDc = true;
+    for (isize k = 1; k < 10; k = k + 1) { if (bits[b0 + k] != -1) { changeDc = false; } }
+    int64 q00 = cast<int64>(quant[q0]);
+    int32 al = 0;
+    int64 num = 0;
+
+    // AC01
+    al = bits[b0 + 1];
+    if (al != 0 && ws[1] == 0) {
+        num = q00 * (changeDc
+            ? (0 - dc01 - dc02 + dc04 + dc05 - 3 * dc06 + 13 * dc07 - 13 * dc09 + 3 * dc10 - 3 * dc11 + 38 * dc12
+               - 38 * dc14 + 3 * dc15 - 3 * dc16 + 13 * dc17 - 13 * dc19 + 3 * dc20 - dc21 - dc22 + dc24 + dc25)
+            : (0 - 7 * dc11 + 50 * dc12 - 50 * dc14 + 7 * dc15));
+        ws[1] = estimate(num: num, q: cast<int64>(quant[q0 + 1]), al: al);
+    }
+    // AC10
+    al = bits[b0 + 2];
+    if (al != 0 && ws[8] == 0) {
+        num = q00 * (changeDc
+            ? (0 - dc01 - 3 * dc02 - 3 * dc03 - 3 * dc04 - dc05 - dc06 + 13 * dc07 + 38 * dc08 + 13 * dc09 - dc10
+               + dc16 - 13 * dc17 - 38 * dc18 - 13 * dc19 + dc20 + dc21 + 3 * dc22 + 3 * dc23 + 3 * dc24 + dc25)
+            : (0 - 7 * dc03 + 50 * dc08 - 50 * dc18 + 7 * dc23));
+        ws[8] = estimate(num: num, q: cast<int64>(quant[q0 + 8]), al: al);
+    }
+    // AC20
+    al = bits[b0 + 3];
+    if (al != 0 && ws[16] == 0) {
+        num = q00 * (changeDc
+            ? (dc03 + 2 * dc07 + 7 * dc08 + 2 * dc09 - 5 * dc12 - 14 * dc13 - 5 * dc14 + 2 * dc17 + 7 * dc18
+               + 2 * dc19 + dc23)
+            : (0 - dc03 + 13 * dc08 - 24 * dc13 + 13 * dc18 - dc23));
+        ws[16] = estimate(num: num, q: cast<int64>(quant[q0 + 16]), al: al);
+    }
+    // AC11
+    al = bits[b0 + 4];
+    if (al != 0 && ws[9] == 0) {
+        num = q00 * (changeDc
+            ? (0 - dc01 + dc05 + 9 * dc07 - 9 * dc09 - 9 * dc17 + 9 * dc19 + dc21 - dc25)
+            : (dc10 + dc16 - 10 * dc17 + 10 * dc19 - dc02 - dc20 + dc22 - dc24 + dc04 - dc06 + 10 * dc07
+               - 10 * dc09));
+        ws[9] = estimate(num: num, q: cast<int64>(quant[q0 + 9]), al: al);
+    }
+    // AC02
+    al = bits[b0 + 5];
+    if (al != 0 && ws[2] == 0) {
+        num = q00 * (changeDc
+            ? (2 * dc07 - 5 * dc08 + 2 * dc09 + dc11 + 7 * dc12 - 14 * dc13 + 7 * dc14 + dc15 + 2 * dc17 - 5 * dc18
+               + 2 * dc19)
+            : (0 - dc11 + 13 * dc12 - 24 * dc13 + 13 * dc14 - dc15));
+        ws[2] = estimate(num: num, q: cast<int64>(quant[q0 + 2]), al: al);
+    }
+    if (!changeDc) { return; }
+    // AC03
+    al = bits[b0 + 6];
+    if (al != 0 && ws[3] == 0) {
+        num = q00 * (dc07 - dc09 + 2 * dc12 - 2 * dc14 + dc17 - dc19);
+        ws[3] = estimate(num: num, q: cast<int64>(quant[q0 + 3]), al: al);
+    }
+    // AC12
+    al = bits[b0 + 7];
+    if (al != 0 && ws[10] == 0) {
+        num = q00 * (dc07 - 3 * dc08 + dc09 - dc17 + 3 * dc18 - dc19);
+        ws[10] = estimate(num: num, q: cast<int64>(quant[q0 + 10]), al: al);
+    }
+    // AC21
+    al = bits[b0 + 8];
+    if (al != 0 && ws[17] == 0) {
+        num = q00 * (dc07 - dc09 - 3 * dc12 + 3 * dc14 + dc17 - dc19);
+        ws[17] = estimate(num: num, q: cast<int64>(quant[q0 + 17]), al: al);
+    }
+    // AC30
+    al = bits[b0 + 9];
+    if (al != 0 && ws[24] == 0) {
+        num = q00 * (dc07 + 2 * dc08 + dc09 - dc17 - 2 * dc18 - dc19);
+        ws[24] = estimate(num: num, q: cast<int64>(quant[q0 + 24]), al: al);
+    }
+    // the DC coefficient, its own estimate kept to no Al
+    num = q00 * (0 - 2 * dc01 - 6 * dc02 - 8 * dc03 - 6 * dc04 - 2 * dc05 - 6 * dc06 + 6 * dc07 + 42 * dc08 + 6 * dc09
+                 - 6 * dc10 - 8 * dc11 + 42 * dc12 + 152 * dc13 + 42 * dc14 - 8 * dc15 - 6 * dc16 + 6 * dc17
+                 + 42 * dc18 + 6 * dc19 - 6 * dc20 - 2 * dc21 - 6 * dc22 - 8 * dc23 - 6 * dc24 - 2 * dc25);
+    ws[0] = estimate(num: num, q: q00, al: 0);
+}

@@ -1,0 +1,6 @@
+# the DC coefficients short of their last bit, luma AC 1 to 5 at Al 2 and 6 to 63 never sent, chroma AC at Al 1:
+# block smoothing estimates AC01 to AC02, each kept below 2^Al
+0,1,2: 0 0 0 1;
+0: 1 5 0 2;
+1: 1 63 0 1;
+2: 1 63 0 1;

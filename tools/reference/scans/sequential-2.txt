@@ -1,0 +1,3 @@
+# sequential, luma alone, then the two chroma components interleaved
+0;
+1 2;

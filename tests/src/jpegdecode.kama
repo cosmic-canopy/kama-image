@@ -39,7 +39,16 @@ fn bool reached(const ref string name) {
            // step 5's SOF1 at 4:2:0, whose 16-bit tables step 2 reads, and its restart intervals
            || name == "ycc420-33x29-q5.jpg"
            || name == "grey-33x29-restart2B.jpg" || name == "ycc420-33x29-restart1.jpg"
-           || name == "ycc444-33x29-restart3B.jpg" || name == "grey-33x29-restart2B-fill.jpg";
+           || name == "ycc444-33x29-restart3B.jpg" || name == "grey-33x29-restart2B-fill.jpg"
+           // step 6, progressive with libjpeg-turbo's own script, block smoothing on scripts that leave coefficients
+           // unsent, and sequential files of several scans
+           || name == "grey-33x29-progressive.jpg" || name == "ycc444-33x29-progressive.jpg"
+           || name == "ycc420-33x29-progressive.jpg" || name == "ycc420-64x48-progressive.jpg"
+           || name == "ycc420-33x29-progressive-restart.jpg" || name == "ycc420-33x20-progressive.jpg"
+           || name == "grey-33x29-dc-only.jpg" || name == "ycc420-33x20-dc-only.jpg" || name == "ycc420-33x20-partial.jpg"
+           || name == "ycc444-33x29-refined.jpg" || name == "ycc444-33x29-sequential-scans.jpg"
+           || name == "ycc420-33x29-sequential-each.jpg" || name == "ycc420-33x29-sequential-each-dqt.jpg"
+           || name == "ycc420-33x29-progressive-dqt.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -158,6 +167,6 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 31) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 31 named are fixtures"); }
+    if (reachedCount == 45) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 45 named are fixtures"); }
 }

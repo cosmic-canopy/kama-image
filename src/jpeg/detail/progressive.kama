@@ -1,0 +1,119 @@
+// A progressive scan's blocks, as libjpeg-turbo 3.2.2's jdphuff.c decodes them (G.1.2): each into the component's
+// coefficients at `at`, in natural order, where the scans before it left them. A coefficient is a JCOEF, 16 bits, so
+// each is kept to its low 16 bits as libjpeg-turbo stores it, and LEFT_SHIFT shifts as an unsigned long
+// (jpegint.h:85), so a damaged file's coefficient never traps.
+
+import {
+    std::collections::ConstView, std::collections::FixedArray,
+    HuffTables, BitReader, extend, NATURAL,
+};
+
+export { dcFirst, acFirst, dcRefine, acRefine };
+
+fn int16 shifted(int32 v, int32 al) { return truncate<int16>(truncate<uint32>(v) << al); }
+
+// decode_mcu_DC_first, one block's: the DC difference added to the component's last, shifted left by Al. False where
+// the sum passes int's range (JERR_BAD_DCT_COEF), as libjpeg-turbo refuses it here alone.
+fn bool dcFirst(ref BitReader r, ConstView<uint8> bytes, const ref HuffTables t, isize slot, int32 al, ref int32 last,
+                ref FixedArray<int16> coefs, isize at) {
+    int32 s = t.decode(r: ref r, bytes: bytes, slot: slot);
+    if (s != 0) { s = extend(bits: r.bits(bytes: bytes, size: s), size: s); }
+    if ((last >= 0 && s > 2147483647 - last) || (last < 0 && s < -2147483648 - last)) { return false; }
+    last = s + last;
+    coefs[at] = shifted(v: last, al: al);
+    return true;
+}
+
+// decode_mcu_AC_first, its one block: the band from Ss to Se, each coefficient shifted left by Al, or a block of the
+// end-of-band run `eobrun` left as it is.
+fn void acFirst(ref BitReader r, ConstView<uint8> bytes, const ref HuffTables t, isize slot, isize ss, isize se, int32 al,
+                ref int32 eobrun, ref FixedArray<int16> coefs, isize at) {
+    if (eobrun > 0) {
+        eobrun = eobrun - 1;
+        return;
+    }
+    isize k = ss;
+    while (k <= se) {
+        int32 rs = t.decode(r: ref r, bytes: bytes, slot: slot);
+        int32 run = rs >> 4;
+        int32 size = rs & 15;
+        if (size != 0) {
+            k = k + cast<isize>(run);
+            int32 v = extend(bits: r.bits(bytes: bytes, size: size), size: size);
+            coefs[at + cast<isize>(NATURAL[k])] = shifted(v: v, al: al);
+        } else if (run == 15) {
+            k = k + 15;
+        } else {
+            eobrun = 1 << run;
+            if (run != 0) { eobrun = eobrun + r.bits(bytes: bytes, size: run); }
+            eobrun = eobrun - 1;
+            return;
+        }
+        k = k + 1;
+    }
+}
+
+// decode_mcu_DC_refine, one block's: the next bit of its DC coefficient, at Al.
+fn void dcRefine(ref BitReader r, ConstView<uint8> bytes, int32 al, ref FixedArray<int16> coefs, isize at) {
+    if (r.bits(bytes: bytes, size: 1) != 0) { coefs[at] = coefs[at] | truncate<int16>(1 << al); }
+}
+
+// A coefficient's correction bit, in a refinement scan: where it is 1 and the bit at Al not yet set, the coefficient's
+// magnitude grows by it.
+fn void corrected(ref BitReader r, ConstView<uint8> bytes, int32 p1, int32 m1, ref FixedArray<int16> coefs, isize pos) {
+    if (r.bits(bytes: bytes, size: 1) != 0) {
+        int32 c = cast<int32>(coefs[pos]);
+        if ((c & p1) == 0) { coefs[pos] = truncate<int16>(c >= 0 ? c + p1 : c + m1); }
+    }
+}
+
+// decode_mcu_AC_refine, its one block: each newly nonzero coefficient of the band, 1 or -1 at Al, and a correction bit
+// for each coefficient already nonzero that it passes, then the rest of the band's after an end-of-band. A newly
+// nonzero coefficient's size other than 1 is marked on the reader as a bad code, where libjpeg-turbo warns
+// (JWRN_HUFF_BAD_CODE).
+fn void acRefine(ref BitReader r, ConstView<uint8> bytes, const ref HuffTables t, isize slot, isize ss, isize se, int32 al,
+                 ref int32 eobrun, ref FixedArray<int16> coefs, isize at) {
+    int32 p1 = 1 << al;
+    int32 m1 = 0 - p1;
+    isize k = ss;
+    if (eobrun == 0) {
+        while (k <= se) {
+            int32 rs = t.decode(r: ref r, bytes: bytes, slot: slot);
+            int32 run = rs >> 4;
+            int32 s = rs & 15;
+            if (s != 0) {
+                if (s != 1) { r.markBad(); }
+                s = r.bits(bytes: bytes, size: 1) != 0 ? p1 : m1;
+            } else if (run != 15) {
+                eobrun = 1 << run;
+                if (run != 0) { eobrun = eobrun + r.bits(bytes: bytes, size: run); }
+                break;
+            }
+            // past the coefficients already nonzero, each corrected, and `run` still zero, to the one it codes
+            bool reached = false;
+            while (!reached) {
+                isize pos = at + cast<isize>(NATURAL[k]);
+                if (coefs[pos] != 0) {
+                    corrected(r: ref r, bytes: bytes, p1: p1, m1: m1, coefs: ref coefs, pos: pos);
+                } else {
+                    run = run - 1;
+                    if (run < 0) { reached = true; }
+                }
+                if (!reached) {
+                    k = k + 1;
+                    if (k > se) { reached = true; }
+                }
+            }
+            if (s != 0) { coefs[at + cast<isize>(NATURAL[k])] = truncate<int16>(s); }
+            k = k + 1;
+        }
+    }
+    if (eobrun > 0) {
+        while (k <= se) {
+            isize pos = at + cast<isize>(NATURAL[k]);
+            if (coefs[pos] != 0) { corrected(r: ref r, bytes: bytes, p1: p1, m1: m1, coefs: ref coefs, pos: pos); }
+            k = k + 1;
+        }
+        eobrun = eobrun - 1;
+    }
+}

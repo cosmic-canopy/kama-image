@@ -48,3 +48,5 @@ write('colour-33x29.ppm', 33, 29, 3, 5);
 write('colour-64x48.ppm', 64, 48, 3, 6);
 // narrow, so a component sampled at half the width is 2 samples across, which libjpeg-turbo upsamples by repeating
 write('colour-4x13.ppm', 4, 13, 3, 7);
+// at 4:2:0, luma 3 block rows over 2 MCU rows, so the last MCU row holds one real block row and a padded one
+write('colour-33x20.ppm', 33, 20, 3, 8);
