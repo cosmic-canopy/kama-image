@@ -54,7 +54,9 @@ reference reads each file a byte at a time and holds a damaged one to libjpeg-tu
 7b's first question was decided the same day (§ Decided, 9), and its first part built: bytes after a segment's coded
 data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo reads them. Its second holds three
 refusals to libjpeg-turbo, each at its byte: an Adobe transform past 1, read once at the first scan; a bogus
-progression; and a Huffman table a scan needs and the file does not define.
+progression; and a Huffman table a scan needs and the file does not define. Its last two items are held on scans
+derive-jpeg writes whole, as cjpeg never writes them: an end-of-band run past a restart marker, and a band's first AC
+scan sent twice.
 
 ## Decided
 
@@ -477,7 +479,9 @@ progression; and a Huffman table a scan needs and the file does not define.
        and any scan's table the file does not define; an end-of-band run past a restart marker, which cjpeg never
        writes and `process_restart` ends; a band's first AC scan sent twice, which cjpeg refuses to write and
        libjpeg-turbo reads with no warning, its first scan's odd coefficients then left for a refinement to find their
-       bit at Al set (`decode_mcu_AC_refine`'s "do nothing if already set it"); and for `partial`, the coefficient bits of the scan before the one cut short,
+       bit at Al set (`decode_mcu_AC_refine`'s "do nothing if already set it"), these two held since 2026-12-26 on
+       scans derive-jpeg writes whole, the refinement too, each band first sent at Al 0, as a second send with no
+       warning needs (its Ah 0 the Al the first left, `jdphuff.c:138-141`); and for `partial`, the coefficient bits of the scan before the one cut short,
        which `decompress_smooth_data` smooths that scan's rows with (`prev_coef_bits_latch`).
    - **Decided on 2026-12-26, as step 7 started: the byte a damaged file's refusal names** (the owner: "The segment
      holding it (Recommended)"; the record is kyoten's rendering.md § Decided, 2026-12-26). A fault inside a scan's

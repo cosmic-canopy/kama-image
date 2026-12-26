@@ -307,7 +307,9 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
 
 - **Decoded:** one component, or three each sampled at any whole factor of the image's, at 8 bits, sequential (SOF0
   or SOF1) in one scan or several, or progressive (SOF2), each scan's band and successive approximation as
-  libjpeg-turbo's `jdphuff.c` decodes them. A file of one scan is turned to samples block by block; a file of several
+  libjpeg-turbo's `jdphuff.c` decodes them: a band's first AC scan sent again writes only the coefficients its symbols
+  name, as `decode_mcu_AC_first` does, leaving the rest as the scan before left them. A file of one scan is turned to
+  samples block by block; a file of several
   holds every component's coefficients to its last, every block an interleaved scan codes among them. Each component's
   quantization table is latched at the first scan that holds it, as `latch_quant_tables` does, so a table redefined
   later changes only a component not yet scanned. A progressive file is drawn with block smoothing where

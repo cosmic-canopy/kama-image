@@ -118,3 +118,11 @@ damaged-ycc420-33x29-progressive-no-ac-table ycc420-33x29-progressive.jpg no-tab
 damaged-ycc420-33x29-progressive-no-dc-table ycc420-33x29-progressive.jpg no-table@0.2:48
 damaged-ycc420-33x29-ac-table-past-3 ycc420-33x29.jpg  no-table@0.2:21
 damaged-ycc420-33x29-progressive-dc-table-past-3 ycc420-33x29-progressive.jpg no-table@0.1:240
+# step 7b's last, scans derive-jpeg writes whole, which cjpeg never writes: an end-of-band run past a restart marker,
+# which process_restart ends, and a band's first AC scan sent twice, the second leaving the first's coefficients where
+# its own are 0 (decode_mcu_AC_first writes only those its symbols name), with restarts and without
+ycc444-33x29-first-ac-restart3B colour-33x29.ppm -quality 75 -sample 1x1 -restart 3B -scans tools/reference/scans/first-ac-3.txt
+ycc444-33x29-first-ac-restart3B-eob-past ycc444-33x29-first-ac-restart3B.jpg eob-past@1:7
+ycc444-33x29-first-ac-again   ycc444-33x29-first-ac.jpg ac-again@1:1
+ycc444-33x29-first-ac-restart3B-again ycc444-33x29-first-ac-restart3B.jpg ac-again@1:-3
+ycc444-33x29-first-ac-twice-refined ycc444-33x29-first-ac.jpg twice-refined@1

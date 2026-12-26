@@ -65,7 +65,13 @@ fn bool reached(const ref string name) {
            || name == "ycc420-33x29-progressive-restart-pad.jpg" || name == "ycc420-33x29-progressive-pad-end.jpg"
            || name == "grey-33x29-q30-sos-zeroes.jpg" || name == "ycc420-33x29-sos-other.jpg"
            || name == "ycc444-33x29-sequential-scans-sos.jpg" || name == "ycc420-33x29-progressive-refine-tables.jpg"
-           || name == "ycc444-33x29-sequential-scans-adobe2-after.jpg" || name == "ycc444-17x13-adobe0-adobe1.jpg";
+           || name == "ycc444-33x29-sequential-scans-adobe2-after.jpg" || name == "ycc444-17x13-adobe0-adobe1.jpg"
+           // and scans derive-jpeg writes whole: an end-of-band run past a restart marker, which the marker ends, and a
+           // band's first AC scan sent twice, the second leaving the first's coefficients where its own are 0, and a
+           // refinement after it finding the first's odd coefficients' bit set
+           || name == "ycc444-33x29-first-ac-restart3B.jpg" || name == "ycc444-33x29-first-ac-restart3B-eob-past.jpg"
+           || name == "ycc444-33x29-first-ac-again.jpg" || name == "ycc444-33x29-first-ac-restart3B-again.jpg"
+           || name == "ycc444-33x29-first-ac-twice-refined.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -252,8 +258,8 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 65) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 65 named are fixtures"); }
+    if (reachedCount == 70) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 70 named are fixtures"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
     if (damagedCount == 19) { run.pass(); }
     else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 19 jpeg-fixtures.txt lists"); }

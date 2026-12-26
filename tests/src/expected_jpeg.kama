@@ -102,7 +102,12 @@ fn void fillExpectedJpeg(ref Table t) {
     t.decoded(name: "ycc444-17x13-adobe1.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
     t.decoded(name: "ycc444-17x13-ids.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
     t.decoded(name: "ycc444-17x13.jpg", width: 17, height: 13, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2241757029ui32);
+    t.decoded(name: "ycc444-33x29-first-ac-again.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2193454755ui32);
     t.decoded(name: "ycc444-33x29-first-ac.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 4038867761ui32);
+    t.decoded(name: "ycc444-33x29-first-ac-restart3B-again.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1923050501ui32);
+    t.decoded(name: "ycc444-33x29-first-ac-restart3B-eob-past.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2635236454ui32);
+    t.decoded(name: "ycc444-33x29-first-ac-restart3B.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 4038867761ui32);
+    t.decoded(name: "ycc444-33x29-first-ac-twice-refined.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2440434705ui32);
     t.decoded(name: "ycc444-33x29-progressive.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 1028379045ui32);
     t.decoded(name: "ycc444-33x29-q90.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 4001453113ui32);
     t.decoded(name: "ycc444-33x29-refined.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 3413767304ui32);
