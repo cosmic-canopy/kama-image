@@ -30,7 +30,14 @@ fn bool reached(const ref string name) {
            // step 3, three components at 4:4:4, and the colour model: JFIF, an Adobe marker's transform, the ids
            || name == "ycc444-17x13.jpg" || name == "ycc444-33x29-q90.jpg" || name == "ycc444-17x13-ids.jpg"
            || name == "ycc444-17x13-adobe1.jpg" || name == "ycc444-17x13-adobe0.jpg" || name == "rgb444-17x13.jpg"
-           || name == "rgb444-17x13-ids.jpg" || name == "rgb444-17x13-ids-other.jpg" || name == "rgb444-17x13-jfif.jpg";
+           || name == "rgb444-17x13-ids.jpg" || name == "rgb444-17x13-ids-other.jpg" || name == "rgb444-17x13-jfif.jpg"
+           // step 4, subsampled components, each upsampled as libjpeg-turbo chooses
+           || name == "ycc422-33x29.jpg" || name == "ycc420-33x29.jpg" || name == "ycc440-33x29.jpg"
+           || name == "ycc411-33x29.jpg" || name == "ycc420-64x48.jpg" || name == "ycc422-4x13.jpg"
+           || name == "ycc420-4x13.jpg" || name == "ycc410-33x29.jpg" || name == "ycc422-two-rows-33x29.jpg"
+           || name == "ycc-luma-sampled-33x29.jpg"
+           // step 5's SOF1 at 4:2:0, whose 16-bit tables step 2 reads
+           || name == "ycc420-33x29-q5.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -149,6 +156,6 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 16) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 16 named are fixtures"); }
+    if (reachedCount == 27) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 27 named are fixtures"); }
 }

@@ -22,12 +22,19 @@ rgb444-17x13                  colour-17x13.ppm    -quality 75 -rgb
 rgb444-17x13-ids              rgb444-17x13.jpg    strip-app14
 rgb444-17x13-ids-other        rgb444-17x13.jpg    strip-app14,renumber
 rgb444-17x13-jfif             rgb444-17x13.jpg    add-jfif
-# step 4, subsampled chroma, each sampling cjpeg writes
+# step 4, subsampled components, each upsampled as libjpeg-turbo's jinit_upsampler chooses: fancy at h2v1, h1v2 and
+# h2v2, by repeating where a component is 2 samples across or fewer and at any other whole factor, and luma itself
+# where chroma is sampled finer
 ycc422-33x29                  colour-33x29.ppm    -quality 75 -sample 2x1
 ycc420-33x29                  colour-33x29.ppm    -quality 75 -sample 2x2
 ycc440-33x29                  colour-33x29.ppm    -quality 75 -sample 1x2
 ycc411-33x29                  colour-33x29.ppm    -quality 75 -sample 4x1
 ycc420-64x48                  colour-64x48.ppm    -quality 75 -sample 2x2
+ycc422-4x13                   colour-4x13.ppm     -quality 75 -sample 2x1
+ycc420-4x13                   colour-4x13.ppm     -quality 75 -sample 2x2
+ycc410-33x29                  colour-33x29.ppm    -quality 75 -sample 4x2,1x1,1x1
+ycc422-two-rows-33x29         colour-33x29.ppm    -quality 75 -sample 2x2,1x2,1x2
+ycc-luma-sampled-33x29        colour-33x29.ppm    -quality 75 -sample 1x1,2x1,2x1
 # step 5, restart intervals, and SOF1's 16-bit tables (a quality of 5 takes them past 255)
 grey-33x29-restart2B          grey-33x29.pgm      -quality 75 -restart 2B
 ycc420-33x29-restart1         colour-33x29.ppm    -quality 75 -sample 2x2 -restart 1

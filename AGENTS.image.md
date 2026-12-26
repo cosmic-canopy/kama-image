@@ -46,9 +46,9 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
 follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
-started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 3 are built the same day: the reference
+started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 4 are built the same day: the reference
 (`tools/reference/jpeg.sh`), the decode request, and natively a decoder of one-scan sequential files of one component
-or three at 4:4:4.
+or three, chroma subsampled at any whole factor.
 
 ## Decided
 
@@ -432,6 +432,13 @@ or three at 4:4:4.
        fixture whose markers `derive-jpeg.mjs` edits, so each reads wrong under any other guess; an Adobe transform
        past 1 on three components, which libjpeg-turbo warns of and reads as YCbCr (`JWRN_ADOBE_XFORM`), is refused,
        for step 7 to settle with the three below.
+     - **Step 4's upsampling is jinit_upsampler's choice** (`jdsample.c`): fancy at h2v1 and h2v2 only for a
+       component more than 2 samples across, h1v2 fancy at any width, any other whole factor by repeating, and a
+       fractional one refused (`JERR_FRACT_SAMPLE_NOTIMPL`). Each fancy method's edge columns are its general case with
+       the neighbour past the edge clamped, and its rows above the first and below the last the first and the last
+       (`jdmainct.c`'s `make_funny_pointers` and `set_bottom_pointers`), the last being the component's downsampled
+       height's, never the blocks' padding. Held by a fixture for each method, two 4 samples wide among them, and one
+       whose luma is the component upsampled.
      - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
        0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
        all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed

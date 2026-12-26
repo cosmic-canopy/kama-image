@@ -7,10 +7,10 @@
 // get_dht, get_dri), the scan header (get_sos) and its entropy-coded data, block by block (jdhuff.c's decode_mcu_slow),
 // each block dequantized and turned to samples (idct.kama), then the markers after the scan to EOI.
 //
-// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 and 3: one component or three at 4:4:4, in one sequential
-// scan, with no restart interval. Subsampled chroma, a restart interval, a sequential file of several scans and a
-// progressive file are refused as `Unsupported` until their steps land; arithmetic coding and 12 bits are refused on
-// every leg, and CMYK, YCCK and lossless are IMG-15's.
+// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 to 4: one component or three, each sampled at any whole
+// factor of the image's, in one sequential scan, with no restart interval. A restart interval, a sequential file of
+// several scans and a progressive file are refused as `Unsupported` until their steps land; arithmetic coding and 12
+// bits are refused on every leg, and CMYK, YCCK and lossless are IMG-15's.
 
 import {
     std::collections::ConstView, std::collections::FixedArray,
@@ -201,6 +201,70 @@ fn void readBlock(ref BitReader r, ConstView<uint8> bytes, const ref HuffTables 
     }
 }
 
+// Output row `y` of a component, `width` samples into `rows` from `into`, upsampled from its plane (`at`, `stride`;
+// `dw` by `dh` real samples) as jdsample.c's method for its factors gives it: as it is at the image's own; fancy
+// (triangle) at twice across (h2v1_fancy_upsample), twice down (h1v2_fancy_upsample) or both (h2v2_fancy_upsample),
+// where twice across is fancy only for a component more than 2 samples across; by repeating each sample at any other
+// whole factor (h2v1_upsample, h2v2_upsample, int_upsample). Each fancy method's first and last column is its general
+// case with the neighbour past the edge the edge's own sample, and its rows above the first and below the last are the
+// first and the last, as jdmainct.c's context rows repeat them.
+fn void upsampledRow(const ref FixedArray<uint8> planes, isize at, isize stride, isize dw, isize dh, isize across, isize down,
+                     isize maxAcross, isize maxDown, isize y, isize width, ref FixedArray<uint8> rows, isize into) {
+    bool twiceAcross = across * 2 == maxAcross;
+    bool twiceDown = down * 2 == maxDown;
+    bool sameAcross = across == maxAcross;
+    bool sameDown = down == maxDown;
+    if (sameAcross && sameDown) {
+        isize from = at + y * stride;
+        for (isize x = 0; x < width; x = x + 1) { rows[into + x] = planes[from + x]; }
+        return;
+    }
+    if (twiceAcross && sameDown && dw > 2) {
+        isize from = at + y * stride;
+        for (isize x = 0; x < width; x = x + 1) {
+            isize i = x >> 1;
+            bool odd = (x & 1) != 0;
+            isize near = odd ? (i + 1 < dw ? i + 1 : dw - 1) : (i > 0 ? i - 1 : 0);
+            int32 v = 3 * cast<int32>(planes[from + i]) + cast<int32>(planes[from + near]) + (odd ? 2 : 1);
+            rows[into + x] = truncate<uint8>(v >> 2);
+        }
+        return;
+    }
+    if (sameAcross && twiceDown) {
+        isize r = y >> 1;
+        bool below = (y & 1) != 0;
+        isize other = below ? (r + 1 < dh ? r + 1 : dh - 1) : (r > 0 ? r - 1 : 0);
+        isize near = at + r * stride;
+        isize far = at + other * stride;
+        int32 bias = below ? 2 : 1;
+        for (isize x = 0; x < width; x = x + 1) {
+            int32 v = 3 * cast<int32>(planes[near + x]) + cast<int32>(planes[far + x]) + bias;
+            rows[into + x] = truncate<uint8>(v >> 2);
+        }
+        return;
+    }
+    if (twiceAcross && twiceDown && dw > 2) {
+        isize r = y >> 1;
+        bool below = (y & 1) != 0;
+        isize other = below ? (r + 1 < dh ? r + 1 : dh - 1) : (r > 0 ? r - 1 : 0);
+        isize near = at + r * stride;
+        isize far = at + other * stride;
+        for (isize x = 0; x < width; x = x + 1) {
+            isize i = x >> 1;
+            bool odd = (x & 1) != 0;
+            isize j = odd ? (i + 1 < dw ? i + 1 : dw - 1) : (i > 0 ? i - 1 : 0);
+            int32 here = 3 * cast<int32>(planes[near + i]) + cast<int32>(planes[far + i]);
+            int32 there = 3 * cast<int32>(planes[near + j]) + cast<int32>(planes[far + j]);
+            rows[into + x] = truncate<uint8>((3 * here + there + (odd ? 7 : 8)) >> 4);
+        }
+        return;
+    }
+    isize hx = maxAcross / across;
+    isize vx = maxDown / down;
+    isize from = at + (y / vx) * stride;
+    for (isize x = 0; x < width; x = x + 1) { rows[into + x] = planes[from + x / hx]; }
+}
+
 fn uint8 clamped(int64 v) { return v < 0 ? 0 : (v > 255 ? 255 : truncate<uint8>(v)); }
 
 fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
@@ -303,9 +367,12 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
         for (isize i = 0; i < inScan; i = i + 1) { blocks = blocks + f.across[inFrame[i]] * f.down[inFrame[i]]; }
         if (blocks > 10) { return refuse(kind: ImageErrorKind::Header, at: sof); }
     }
-    // chroma sampled at less than the image's own is step 4's
+    // each component's upsampling, as jinit_upsampler chooses it; a factor that is no whole multiple of the
+    // component's is refused (JERR_FRACT_SAMPLE_NOTIMPL)
     for (isize i = 0; i < n; i = i + 1) {
-        if (f.across[i] != maxAcross || f.down[i] != maxDown) { return refuse(kind: ImageErrorKind::Unsupported, at: sof + 11 + 3 * i); }
+        if (maxAcross % f.across[i] != 0 || maxDown % f.down[i] != 0) {
+            return refuse(kind: ImageErrorKind::Unsupported, at: sof + 11 + 3 * i);
+        }
     }
     // each component's quantization table, latched at its first scan (jdinput.c's latch_quant_tables)
     FixedArray<int32> quant = FixedArray.make(size: 4 * 64);
@@ -344,8 +411,8 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     }
     bool grey = options.keepGrey && n == 1;
     isize channels = grey ? 1 : 4;
-    // what the decode holds at once: the components' samples and the image's
-    int64 need = cast<int64>(planeBytes) + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
+    // what the decode holds at once: the components' samples, a row of each upsampled, and the image's
+    int64 need = cast<int64>(planeBytes) + cast<int64>(4 * width) + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
     if (need > options.limits.maxBytes) { return refuse(kind: ImageErrorKind::Limit, at: sof); }
     FixedArray<uint8> planes = FixedArray.make(size: planeBytes);
     FixedArray<int16> coef = FixedArray.make(size: 64);
@@ -414,15 +481,30 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
         }
     }
 
+    // each component upsampled a row at a time to the image's width, its real samples those of its downsampled size
+    // (jdinput.c), never the blocks' padding
+    FixedArray<isize> dw = FixedArray.make(size: 4);
+    FixedArray<isize> dh = FixedArray.make(size: 4);
+    for (isize c = 0; c < n; c = c + 1) {
+        dw[c] = roundUp(a: width * f.across[c], b: maxAcross);
+        dh[c] = roundUp(a: height * f.down[c], b: maxDown);
+    }
+    FixedArray<uint8> rows = FixedArray.make(size: 4 * width);
+
     // the image, as jdcolor.c converts it to JCS_EXT_RGBA, an opaque alpha: grey in each colour channel
     // (gray_rgb_convert), or kept grey (grayscale_convert); RGB as it is (rgb_rgb_convert); YCbCr in fixed point at 16
     // bits, as build_ycc_rgb_table's FIX(1.40200), FIX(1.77200), FIX(0.71414) and FIX(0.34414) and ycc_rgb_convert's
     // range limit give it
     FixedArray<uint8> samples = FixedArray.make(size: width * height * channels);
     for (isize y = 0; y < height; y = y + 1) {
+        for (isize c = 0; c < n; c = c + 1) {
+            upsampledRow(planes: planes, at: planeAt[c], stride: stride[c], dw: dw[c], dh: dh[c], across: f.across[c],
+                         down: f.down[c], maxAcross: maxAcross, maxDown: maxDown, y: y, width: width, rows: ref rows,
+                         into: c * width);
+        }
         for (isize x = 0; x < width; x = x + 1) {
             isize o = (y * width + x) * channels;
-            uint8 c0 = planes[planeAt[0] + y * stride[0] + x];
+            uint8 c0 = rows[x];
             if (n == 1) {
                 samples[o] = c0;
                 if (!grey) {
@@ -432,8 +514,8 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                 }
                 continue;
             }
-            uint8 c1 = planes[planeAt[1] + y * stride[1] + x];
-            uint8 c2 = planes[planeAt[2] + y * stride[2] + x];
+            uint8 c1 = rows[width + x];
+            uint8 c2 = rows[2 * width + x];
             if (rgb) {
                 samples[o] = c0;
                 samples[o + 1] = c1;
