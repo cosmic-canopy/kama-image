@@ -1,0 +1,150 @@
+// libjpeg-turbo's accurate integer inverse DCT, `JDCT_ISLOW` (src/jidctint.c's jpeg_idct_islow at 3.2.2, 1c00544, as
+// it builds without SIMD): one block's coefficients dequantized and turned to 8 by 8 samples, with its range limit,
+// jdmaster.c's prepare_range_limit_table read through RANGE_MASK. Its arithmetic is libjpeg-turbo's on a 64-bit host:
+// JLONG is 64 bits, and its workspace and the values it masks are C's `int`, kept to their low 32 bits, so a damaged
+// file's out-of-range coefficients give the samples libjpeg-turbo gives and never trap.
+
+import { std::collections::FixedArray };
+
+export { idctBlock };
+
+comptime int64 FIX_0_298631336 = 2446;
+comptime int64 FIX_0_390180644 = 3196;
+comptime int64 FIX_0_541196100 = 4433;
+comptime int64 FIX_0_765366865 = 6270;
+comptime int64 FIX_0_899976223 = 7373;
+comptime int64 FIX_1_175875602 = 9633;
+comptime int64 FIX_1_501321110 = 12299;
+comptime int64 FIX_1_847759065 = 15137;
+comptime int64 FIX_1_961570560 = 16069;
+comptime int64 FIX_2_053119869 = 16819;
+comptime int64 FIX_2_562915447 = 20995;
+comptime int64 FIX_3_072711026 = 25172;
+
+// DESCALE(x, 11) as C's `int`: pass 1's output, CONST_BITS - PASS1_BITS.
+fn int32 pass1(int64 x) { return truncate<int32>((x + 1024) >> 11); }
+
+// A sample from an IDCT output `x` descaled by `n` bits: the range-limit table at its low 10 bits (RANGE_MASK), which
+// read as a signed 10-bit value is that value plus 128 (CENTERJSAMPLE), clamped to 0 to 255.
+fn uint8 limited(int64 x, int64 n) {
+    int64 v = ((x + (1i64 << (n - 1))) >> n) & 1023;
+    if (v < 128) { return truncate<uint8>(v + 128); }
+    if (v < 512) { return 255; }
+    if (v < 896) { return 0; }
+    return truncate<uint8>(v - 896);
+}
+
+// The block of `coef` at `c0` (64 coefficients, in natural order), dequantized by the 64 multipliers of `quant` at
+// `q0`, as 8 rows of 8 samples into `out` from `at`, a row each `stride`.
+fn void idctBlock(const ref FixedArray<int16> coef, isize c0, const ref FixedArray<int32> quant, isize q0,
+                  ref FixedArray<uint8> out, isize at, isize stride) {
+    InlineArray<int32>#(64) ws = [0; 64];
+    // Pass 1: the columns, into the workspace, scaled up by 2 ** PASS1_BITS
+    for (isize col = 0; col < 8; col = col + 1) {
+        isize c = c0 + col;
+        isize q = q0 + col;
+        if (coef[c + 8] == 0 && coef[c + 16] == 0 && coef[c + 24] == 0 && coef[c + 32] == 0 && coef[c + 40] == 0
+            && coef[c + 48] == 0 && coef[c + 56] == 0) {
+            int32 dc = truncate<int32>(cast<int64>(coef[c]) * cast<int64>(quant[q]) * 4);
+            for (isize r = 0; r < 8; r = r + 1) { ws[r * 8 + col] = dc; }
+            continue;
+        }
+        int64 z2 = cast<int64>(coef[c + 16]) * cast<int64>(quant[q + 16]);
+        int64 z3 = cast<int64>(coef[c + 48]) * cast<int64>(quant[q + 48]);
+        int64 z1 = (z2 + z3) * FIX_0_541196100;
+        int64 tmp2 = z1 + z3 * (0 - FIX_1_847759065);
+        int64 tmp3 = z1 + z2 * FIX_0_765366865;
+        z2 = cast<int64>(coef[c]) * cast<int64>(quant[q]);
+        z3 = cast<int64>(coef[c + 32]) * cast<int64>(quant[q + 32]);
+        int64 tmp0 = (z2 + z3) * 8192;
+        int64 tmp1 = (z2 - z3) * 8192;
+        int64 tmp10 = tmp0 + tmp3;
+        int64 tmp13 = tmp0 - tmp3;
+        int64 tmp11 = tmp1 + tmp2;
+        int64 tmp12 = tmp1 - tmp2;
+        tmp0 = cast<int64>(coef[c + 56]) * cast<int64>(quant[q + 56]);
+        tmp1 = cast<int64>(coef[c + 40]) * cast<int64>(quant[q + 40]);
+        tmp2 = cast<int64>(coef[c + 24]) * cast<int64>(quant[q + 24]);
+        tmp3 = cast<int64>(coef[c + 8]) * cast<int64>(quant[q + 8]);
+        z1 = tmp0 + tmp3;
+        z2 = tmp1 + tmp2;
+        z3 = tmp0 + tmp2;
+        int64 z4 = tmp1 + tmp3;
+        int64 z5 = (z3 + z4) * FIX_1_175875602;
+        tmp0 = tmp0 * FIX_0_298631336;
+        tmp1 = tmp1 * FIX_2_053119869;
+        tmp2 = tmp2 * FIX_3_072711026;
+        tmp3 = tmp3 * FIX_1_501321110;
+        z1 = z1 * (0 - FIX_0_899976223);
+        z2 = z2 * (0 - FIX_2_562915447);
+        z3 = z3 * (0 - FIX_1_961570560);
+        z4 = z4 * (0 - FIX_0_390180644);
+        z3 = z3 + z5;
+        z4 = z4 + z5;
+        tmp0 = tmp0 + z1 + z3;
+        tmp1 = tmp1 + z2 + z4;
+        tmp2 = tmp2 + z2 + z3;
+        tmp3 = tmp3 + z1 + z4;
+        ws[col] = pass1(x: tmp10 + tmp3);
+        ws[56 + col] = pass1(x: tmp10 - tmp3);
+        ws[8 + col] = pass1(x: tmp11 + tmp2);
+        ws[48 + col] = pass1(x: tmp11 - tmp2);
+        ws[16 + col] = pass1(x: tmp12 + tmp1);
+        ws[40 + col] = pass1(x: tmp12 - tmp1);
+        ws[24 + col] = pass1(x: tmp13 + tmp0);
+        ws[32 + col] = pass1(x: tmp13 - tmp0);
+    }
+    // Pass 2: the rows, descaled by 8 and by 2 ** PASS1_BITS, range-limited into the samples
+    for (isize row = 0; row < 8; row = row + 1) {
+        isize w = row * 8;
+        isize o = at + row * stride;
+        if (ws[w + 1] == 0 && ws[w + 2] == 0 && ws[w + 3] == 0 && ws[w + 4] == 0 && ws[w + 5] == 0 && ws[w + 6] == 0
+            && ws[w + 7] == 0) {
+            uint8 dc = limited(x: cast<int64>(ws[w]), n: 5);
+            for (isize k = 0; k < 8; k = k + 1) { out[o + k] = dc; }
+            continue;
+        }
+        int64 z2 = cast<int64>(ws[w + 2]);
+        int64 z3 = cast<int64>(ws[w + 6]);
+        int64 z1 = (z2 + z3) * FIX_0_541196100;
+        int64 tmp2 = z1 + z3 * (0 - FIX_1_847759065);
+        int64 tmp3 = z1 + z2 * FIX_0_765366865;
+        int64 tmp0 = (cast<int64>(ws[w]) + cast<int64>(ws[w + 4])) * 8192;
+        int64 tmp1 = (cast<int64>(ws[w]) - cast<int64>(ws[w + 4])) * 8192;
+        int64 tmp10 = tmp0 + tmp3;
+        int64 tmp13 = tmp0 - tmp3;
+        int64 tmp11 = tmp1 + tmp2;
+        int64 tmp12 = tmp1 - tmp2;
+        tmp0 = cast<int64>(ws[w + 7]);
+        tmp1 = cast<int64>(ws[w + 5]);
+        tmp2 = cast<int64>(ws[w + 3]);
+        tmp3 = cast<int64>(ws[w + 1]);
+        z1 = tmp0 + tmp3;
+        z2 = tmp1 + tmp2;
+        z3 = tmp0 + tmp2;
+        int64 z4 = tmp1 + tmp3;
+        int64 z5 = (z3 + z4) * FIX_1_175875602;
+        tmp0 = tmp0 * FIX_0_298631336;
+        tmp1 = tmp1 * FIX_2_053119869;
+        tmp2 = tmp2 * FIX_3_072711026;
+        tmp3 = tmp3 * FIX_1_501321110;
+        z1 = z1 * (0 - FIX_0_899976223);
+        z2 = z2 * (0 - FIX_2_562915447);
+        z3 = z3 * (0 - FIX_1_961570560);
+        z4 = z4 * (0 - FIX_0_390180644);
+        z3 = z3 + z5;
+        z4 = z4 + z5;
+        tmp0 = tmp0 + z1 + z3;
+        tmp1 = tmp1 + z2 + z4;
+        tmp2 = tmp2 + z2 + z3;
+        tmp3 = tmp3 + z1 + z4;
+        out[o] = limited(x: tmp10 + tmp3, n: 18);
+        out[o + 7] = limited(x: tmp10 - tmp3, n: 18);
+        out[o + 1] = limited(x: tmp11 + tmp2, n: 18);
+        out[o + 6] = limited(x: tmp11 - tmp2, n: 18);
+        out[o + 2] = limited(x: tmp12 + tmp1, n: 18);
+        out[o + 5] = limited(x: tmp12 - tmp1, n: 18);
+        out[o + 3] = limited(x: tmp13 + tmp0, n: 18);
+        out[o + 4] = limited(x: tmp13 - tmp0, n: 18);
+    }
+}

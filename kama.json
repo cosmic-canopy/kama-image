@@ -15,7 +15,8 @@
   "modules": {
     ".": { "visibility": "public" },
     "header": { "visibility": "public" },
-    "jpeg": { "visibility": "public" },
+    "jpeg": { "visibility": "public",
+             "modules": { "detail": { "visibility": ["jpeg"] } } },
     "webp": { "visibility": "public" },
     "ktx2": { "visibility": "public" },
     "png": { "visibility": "public",

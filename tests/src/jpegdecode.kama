@@ -1,0 +1,150 @@
+// JPEG's decode (IMG-4; AGENTS.image.md § Decided, 7 and 9): every fixture of fixtures/jpeg asked of
+// image::jpeg::request and held to libjpeg-turbo 3.2.2's answer (expected_jpeg.kama, written by
+// tools/reference/jpeg.sh): its size, format, alpha and the CRC-32 of its samples, and kept grey where it is one
+// component. Natively a request answers at its first poll. On the web every one is refused as `Unsupported` until the
+// browser's decoder is behind it (ROADMAP_DETAIL.md § IMG-4, step 9), so a JPEG map there stays undrawn. A fixture a
+// later step of the decoder reaches is held to a refusal as `Unsupported` until that step lands, so none is skipped.
+
+import {
+    std::fs::readFile, std::io::IoError,
+    std::collections::DynamicArray,
+    std::digest::crc32::crc32,
+    image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::DecodeOptions,
+    image::DecodeRequest, image::DecodeStatus,
+    image::jpeg::request,
+    Run, Table, fillExpectedJpeg, formatName, alphaName,
+};
+
+export { jpegDecodeCases };
+
+@compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
+@compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }
+
+// The fixtures the decoder reaches, by the step that reached them (ROADMAP_DETAIL.md § IMG-4).
+fn bool reached(const ref string name) {
+    // step 2, baseline grey: one block, blocks past the edge, other tables, optimized codes, 16-bit tables, and the
+    // standard's tables where the file defines none
+    return name == "grey-8x8.jpg" || name == "grey-17x13.jpg" || name == "grey-33x29-q100.jpg"
+           || name == "grey-33x29-q30.jpg" || name == "grey-33x29-optimized.jpg" || name == "grey-33x29-q5.jpg"
+           || name == "grey-17x13-standard-tables.jpg";
+}
+
+// What a request answers at its first poll, as a decode's result: never Pending natively.
+fn Result<Image, ImageError> firstAnswer(ref DecodeRequest r, ref bool pending) {
+    DecodeStatus s = r.poll();
+    return match (give s) {
+        case Ready(image: img): Result::Ok(value: give img);
+        case Failed(error: e): Result::Err(error: e);
+        case Pending: {
+            pending = true;
+            := Result::Err(error: ImageError.make(kind: ImageErrorKind::Unsupported, at: -1, chunk: 0));
+        }
+    };
+}
+
+// "" when the image is the row's, else what differs.
+fn string sameAs(const ref Image img, isize width, isize height, PixelFormat format, uint32 crc) {
+    isize w = img.width();
+    isize h = img.height();
+    if (w != width || h != height) { return "size ${w}x${h}, libjpeg-turbo ${width}x${height}"; }
+    if (img.format() != format) {
+        string got = formatName(f: img.format());
+        string want = formatName(f: format);
+        return "format ${got}, libjpeg-turbo ${want}";
+    }
+    if (img.alpha() != AlphaMode::Opaque) {
+        string got = alphaName(a: img.alpha());
+        return "alpha ${got}, libjpeg-turbo Opaque";
+    }
+    uint32 sum = 0;
+    borrow img.bytes() as b { sum = crc32(bytes: b); }
+    if (sum != crc) { return "samples' CRC-32 ${sum}, libjpeg-turbo ${crc}"; }
+    return "";
+}
+
+// One fixture asked with `options`, held to `width` by `height` of `format` whose samples' CRC-32 is `crc`.
+fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> file, const ref DecodeOptions options,
+            const ref string how, isize width, isize height, PixelFormat format, uint32 crc) {
+    DecodeRequest r = request(bytes: file.view(), options: options);
+    bool pending = false;
+    Result<Image, ImageError> got = firstAnswer(r: ref r, pending: ref pending);
+    string label = "jpeg: ${name}${how}";
+    if (pending) { run.fail(name: label, why: "pending at its first poll, which a request is never natively"); return; }
+    bool web = onWeb();
+    bool decodes = !web && reached(name: name);
+    match (give got) {
+        case Ok(value: img): {
+            if (!decodes) { run.fail(name: label, why: "decoded, where this leg refuses it as unsupported"); return; }
+            string why = sameAs(img: img, width: width, height: height, format: format, crc: crc);
+            if (why.isEmpty()) { run.pass(); } else { run.fail(name: label, why: why); }
+        }
+        case Err(error: e): {
+            string msg = e.message();
+            if (decodes) { run.fail(name: label, why: "refused (${msg}), where libjpeg-turbo decodes it"); }
+            else if (e.kind() != ImageErrorKind::Unsupported) { run.fail(name: label, why: "refused (${msg}), not as unsupported"); }
+            else { run.pass(); }
+        }
+    };
+    // a second poll: Taken after Ready, the same refusal after Failed
+    DecodeStatus again = r.poll();
+    ImageErrorKind second = match (give again) {
+        case Failed(error: e): e.kind();
+        case Ready(image: img): ImageErrorKind::Samples;
+        case Pending: ImageErrorKind::Samples;
+    };
+    ImageErrorKind want = decodes ? ImageErrorKind::Taken : ImageErrorKind::Unsupported;
+    if (second == want) { run.pass(); }
+    else {
+        string got2 = second.name();
+        string want2 = want.name();
+        run.fail(name: "${label}, polled again", why: "${got2}, where a second poll is ${want2}");
+    }
+}
+
+fn void jpegDecodeCases(ref Run run) {
+    Table t = Table.make();
+    fillExpectedJpeg(t: ref t);
+    DecodeOptions plain = DecodeOptions.defaults();
+    DecodeOptions grey = DecodeOptions.defaults();
+    grey.keepGrey = true;
+    isize reachedCount = 0;
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        string path = "fixtures/jpeg/${name}";
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
+        if (read.isErr()) { run.fail(name: "jpeg: ${name}", why: "cannot read ${path}"); continue; }
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        if (reached(name: name)) { reachedCount = reachedCount + 1; }
+        isize w = t.widthAt(at: i);
+        isize h = t.heightAt(at: i);
+        one(run: ref run, name: name, file: file, options: plain, how: "", width: w, height: h, format: t.formatAt(at: i),
+            crc: t.crcAt(at: i));
+        // with keepGrey: one component as libjpeg-turbo's grey, any other just as without
+        bool kept = t.greyedAt(at: i);
+        one(run: ref run, name: name, file: file, options: grey, how: ", keepGrey", width: w, height: h,
+            format: kept ? t.greyFormatAt(at: i) : t.formatAt(at: i), crc: kept ? t.greyCrcAt(at: i) : t.crcAt(at: i));
+    }
+    // a limit below what the decode holds refuses it as `Limit` (decision 2): here the image's own samples, without the
+    // component's it decodes them from
+    Result<DynamicArray<uint8>, IoError> small = readFile(path: "fixtures/jpeg/grey-17x13.jpg");
+    DynamicArray<uint8> file = match (give small) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+    DecodeOptions tight = DecodeOptions.defaults();
+    tight.limits.maxBytes = 17 * 13 * 4;
+    DecodeRequest r = request(bytes: file.view(), options: tight);
+    DecodeStatus s = r.poll();
+    ImageErrorKind kind = match (give s) {
+        case Failed(error: e): e.kind();
+        case Ready(image: img): ImageErrorKind::Samples;
+        case Pending: ImageErrorKind::Samples;
+    };
+    ImageErrorKind wanted = onWeb() ? ImageErrorKind::Unsupported : ImageErrorKind::Limit;
+    if (kind == wanted) { run.pass(); }
+    else {
+        string got = kind.name();
+        string want = wanted.name();
+        run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
+    }
+    // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
+    if (reachedCount == 7) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 7 named are fixtures"); }
+}

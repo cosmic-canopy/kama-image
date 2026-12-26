@@ -19,7 +19,8 @@ type enum ImageErrorKind {
     Limit,          // the decode would pass one of its `DecodeLimits`
     Unsupported,    // a critical part of the file this decoder does not know, or of an image the format cannot hold
     Samples,        // an image built from samples that do not fit its size or its format
-    Metadata;       // what an image carries besides its samples that the format cannot hold, or that disagrees with its colour space
+    Metadata,       // what an image carries besides its samples that the format cannot hold, or that disagrees with its colour space
+    Taken;          // a decode request whose image was handed over already, at an earlier poll
 
     public const fn string name() {
         return match (this) {
@@ -36,6 +37,7 @@ type enum ImageErrorKind {
             case Unsupported: "unsupported";
             case Samples: "samples";
             case Metadata: "metadata";
+            case Taken: "taken";
         };
     }
 }

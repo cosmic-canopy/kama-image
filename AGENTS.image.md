@@ -46,7 +46,8 @@ were asked on 2026-12-20 with the peers read at source (RESEARCH § 6), and are 
 IMG-5's questions, JPEG's native decoder and Basis Universal's transcoder, were asked on 2026-12-22 as `@kama/graphics`'
 GFX-2 reached its decode, and are decided (§ Decided, 7 and 8); GFX-2 builds its texture path on PNG first, so IMG-4
 follows it. IMG-4's own three, what the decoder reads, a damaged file and the shape of a decode, were asked as it
-started, on 2026-12-25, and are decided (§ Decided, 9).
+started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 and 2 are built the same day: the reference
+(`tools/reference/jpeg.sh`) and the decode request, natively a decoder of one-component sequential files.
 
 ## Decided
 
@@ -413,6 +414,26 @@ started, on 2026-12-25, and are decided (§ Decided, 9).
      the same bytes on each of 319 files, and its own tests expect the integer path's output alike with SIMD and without
      (`CMakeLists.txt:1080-1083`, only the floating-point DCT's results differing); and `DecodeLimits`' 512 MiB is not
      raised, the largest JPEG of the sample models being 4096 by 4096.
+   - **Settled while building step 2, the same day, under the owner's three answers:**
+     - **The request is `image::DecodeRequest`, polled as `@kama/gpu`'s requests are:** `poll()` gives `Pending`,
+       `Ready(image)` once, or `Failed(error)` at that poll and every one after, and a poll after `Ready` is `Failed`
+       with a new kind, `Taken`, as `AdapterRequest.poll` gives `GpuError::Taken`. A format's module makes one
+       (`image::jpeg::request(bytes:, options:)`), reading the bytes only then.
+     - **On the web it is refused as `Unsupported` until step 9,** and the native decoder is out of a web build by
+       `@compileFor`, so it adds nothing to one: the native tests program holds its symbols, the wasm one none.
+     - **A file that defines no Huffman table in slot 0 or 1 decodes with the standard's** (K.3), as libjpeg-turbo's
+       `jinit_huff_decoder` installs them for a Motion-JPEG frame (`jdhuff.c:819-823`), held by a fixture derived from
+       one by taking its DHTs out (`tools/reference/derive-jpeg.mjs`).
+     - **The IDCT's arithmetic is libjpeg-turbo's on a 64-bit host:** JLONG is 64 bits and its `int`s are kept to their
+       low 32, so a damaged file's out-of-range coefficient gives libjpeg-turbo's sample and never traps; `MULTIPLIER`
+       is `int`, as libjpeg-turbo builds without SIMD (`jmorecfg.h:371-377`).
+     - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
+       0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
+       all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed
+       over, where libjpeg-turbo passes over those its bit buffer had read and warns of the rest
+       (`jdmarker.c:925-927`, `JWRN_EXTRANEOUS_DATA`); and libjpeg-turbo's fast path reads a bad Huffman code as 0
+       with no warning (`jdhuff.h:240-241`, taken while a block's worth of bytes is buffered, `jdhuff.c:783-785`),
+       where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file.
 
 ## Where the truth is
 

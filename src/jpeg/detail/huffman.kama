@@ -1,0 +1,280 @@
+// libjpeg-turbo's Huffman decoding, ported from 3.2.2 (src/jdhuff.c, src/jstdhuff.c at 1c00544): the tables a file's
+// DHT segments define, each derived as jpeg_make_d_derived_tbl derives it and refused where it refuses it, and the bit
+// reader of jpeg_fill_bit_buffer, which reads a scan's bytes up to the marker that ends it.
+//
+// Where a scan needs a bit past its end, libjpeg-turbo warns (JWRN_HIT_MARKER) and reads zeros on, and where no code of
+// 16 bits or fewer matches it warns (JWRN_HUFF_BAD_CODE) and reads the symbol 0 on. The reader does the same, and
+// says so (`overran`, `bad`), for its caller to refuse the file (AGENTS.image.md § Decided, 9).
+
+import { std::collections::ConstView, std::collections::FixedArray };
+
+export { HuffTables, BitReader, extend, NATURAL };
+
+// The order a block's coefficients are coded in, as their places in the block (jutils.c's jpeg_natural_order), with
+// its 16 extra entries: a run that passes the block's end in a damaged file writes its last coefficient.
+comptime InlineArray<int32>#(80) NATURAL = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55,
+    62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63
+];
+
+// jdhuff.c's HUFF_EXTEND: `bits` read for a value of `size` bits, as the signed value they code.
+fn int32 extend(int32 bits, int32 size) {
+    if (size == 0) { return 0; }
+    return bits < (1i32 << (size - 1)) ? bits - (1i32 << size) + 1 : bits;
+}
+
+// The four DC tables and the four AC tables a file may define, DC first: slot `t` is DC table `t` for t < 4 and AC
+// table t - 4 after. Each slot holds a DHT's counts and symbols as get_dht keeps them, and what is derived from them.
+type resource HuffTables {
+    FixedArray<bool> defined;
+    FixedArray<int32> counts;      // 17 a slot: the codes of each length, 1 to 16
+    FixedArray<uint8> symbols;     // 256 a slot
+    FixedArray<int32> maxcode;     // 18 a slot: the largest code of each length, -1 for none, and 17's sentinel
+    FixedArray<int32> valoffset;   // 18 a slot
+    FixedArray<int32> lookup;      // 256 a slot: for 8 bits, (length << 8) | symbol, or 9 << 8 for a longer code
+
+    public ctor make() {
+        this.defined = FixedArray.make(size: 8);
+        this.counts = FixedArray.make(size: 8 * 17);
+        this.symbols = FixedArray.make(size: 8 * 256);
+        this.maxcode = FixedArray.make(size: 8 * 18);
+        this.valoffset = FixedArray.make(size: 8 * 18);
+        this.lookup = FixedArray.make(size: 8 * 256);
+    }
+
+    public const fn bool has(isize slot) { return this.defined[slot]; }
+
+    // A DHT's table for `slot`: its counts of each length (`counts[1]` to `counts[16]`) and its symbols.
+    public fn void define(isize slot, const ref InlineArray<int32>#(17) lengths, ConstView<uint8> values) {
+        this.defined[slot] = true;
+        for (isize l = 0; l < 17; l = l + 1) { this.counts[slot * 17 + l] = lengths[l]; }
+        for (isize i = 0; i < 256; i = i + 1) { this.symbols[slot * 256 + i] = i < values.length() ? values[i] : 0; }
+    }
+
+    // jinit_huff_decoder's std_huff_tables: DC and AC tables 0 and 1, where a file defines neither, are the standard's
+    // (K.3), as Motion-JPEG frames leave them out.
+    public fn void standard() {
+        if (!this.defined[0]) {
+            InlineArray<int32>#(17) c = [0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+            InlineArray<uint8>#(12) v = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+            this.define(slot: 0, lengths: c, values: v.view());
+        }
+        if (!this.defined[1]) {
+            InlineArray<int32>#(17) c = [0, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
+            InlineArray<uint8>#(12) v = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+            this.define(slot: 1, lengths: c, values: v.view());
+        }
+        if (!this.defined[4]) {
+            InlineArray<int32>#(17) c = [0, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d];
+            InlineArray<uint8>#(162) v = [
+                0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07,
+                0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0,
+                0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28,
+                0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49,
+                0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+                0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89,
+                0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+                0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5,
+                0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+                0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+                0xf9, 0xfa
+            ];
+            this.define(slot: 4, lengths: c, values: v.view());
+        }
+        if (!this.defined[5]) {
+            InlineArray<int32>#(17) c = [0, 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77];
+            InlineArray<uint8>#(162) v = [
+                0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71,
+                0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09, 0x23, 0x33, 0x52, 0xf0,
+                0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26,
+                0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
+                0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68,
+                0x69, 0x6a, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
+                0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
+                0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3,
+                0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda,
+                0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8,
+                0xf9, 0xfa
+            ];
+            this.define(slot: 5, lengths: c, values: v.view());
+        }
+    }
+
+    // jpeg_make_d_derived_tbl: the slot's codes, derived for decoding; false where it refuses the table
+    // (JERR_BAD_HUFF_TABLE): more than 256 codes, a code that does not fit its length, which the all-ones code of a
+    // length is, or a DC table's symbol past 15.
+    public fn bool derive(isize slot, bool dc) {
+        InlineArray<int32>#(257) size = [0; 257];
+        InlineArray<int32>#(257) code = [0; 257];
+        isize p = 0;
+        for (isize l = 1; l <= 16; l = l + 1) {
+            isize n = cast<isize>(this.counts[slot * 17 + l]);
+            if (p + n > 256) { return false; }
+            for (isize i = 0; i < n; i = i + 1) { size[p] = cast<int32>(l); p = p + 1; }
+        }
+        size[p] = 0;
+        isize used = p;
+        int32 c = 0;
+        int32 si = size[0];
+        p = 0;
+        while (size[p] != 0) {
+            while (size[p] == si) { code[p] = c; p = p + 1; c = c + 1; }
+            if (cast<int64>(c) >= (1i64 << cast<int64>(si))) { return false; }
+            c = c << 1;
+            si = si + 1;
+        }
+        p = 0;
+        for (isize l = 1; l <= 16; l = l + 1) {
+            isize n = cast<isize>(this.counts[slot * 17 + l]);
+            if (n != 0) {
+                this.valoffset[slot * 18 + l] = cast<int32>(p) - code[p];
+                p = p + n;
+                this.maxcode[slot * 18 + l] = code[p - 1];
+            } else {
+                this.maxcode[slot * 18 + l] = -1;
+            }
+        }
+        this.valoffset[slot * 18 + 17] = 0;
+        this.maxcode[slot * 18 + 17] = 0xFFFFF;
+        for (isize i = 0; i < 256; i = i + 1) { this.lookup[slot * 256 + i] = 9 << 8; }
+        p = 0;
+        for (isize l = 1; l <= 8; l = l + 1) {
+            isize n = cast<isize>(this.counts[slot * 17 + l]);
+            for (isize i = 0; i < n; i = i + 1) {
+                isize first = cast<isize>(code[p]) << (8 - l);
+                isize many = cast<isize>(1) << (8 - l);
+                for (isize k = 0; k < many; k = k + 1) {
+                    this.lookup[slot * 256 + first + k] = (cast<int32>(l) << 8) | cast<int32>(this.symbols[slot * 256 + p]);
+                }
+                p = p + 1;
+            }
+        }
+        if (dc) {
+            for (isize i = 0; i < used; i = i + 1) { if (this.symbols[slot * 256 + i] > 15) { return false; } }
+        }
+        return true;
+    }
+
+    // The next symbol of slot's code from `r`, as HUFF_DECODE and jpeg_huff_decode read it: 0, and `r.bad` set, where
+    // no code of 16 bits or fewer matches.
+    public const fn int32 decode(ref BitReader r, ConstView<uint8> bytes, isize slot) {
+        int32 peeked = r.peek(bytes: bytes, size: 8);
+        int32 hit = this.lookup[slot * 256 + cast<isize>(peeked)];
+        int32 length = hit >> 8;
+        if (length <= 8) {
+            r.skip(size: length);
+            return hit & 255;
+        }
+        int32 c = r.bits(bytes: bytes, size: 9);
+        isize l = 9;
+        while (c > this.maxcode[slot * 18 + l]) {
+            c = (c << 1) | r.bits(bytes: bytes, size: 1);
+            l = l + 1;
+        }
+        if (l > 16) {
+            r.markBad();
+            return 0;
+        }
+        return cast<int32>(this.symbols[slot * 256 + (cast<isize>(c + this.valoffset[slot * 18 + l]) & 255)]);
+    }
+}
+
+// A scan's bits, read from its first byte to the marker that ends it: a 0xFF 0x00 is a data byte 0xFF, and any other
+// byte after 0xFF (past any more 0xFF) is a marker.
+type resource BitReader {
+    isize next;
+    uint64 held = 0;      // the bits read and not yet used, the next one the highest of `count`
+    int32 count = 0;
+    bool stopped = false;  // a marker, or the file's end, reached
+    isize stopAt = -1;
+    bool fileEnded = false;
+    bool ran = false;
+    bool badCode = false;
+
+    public ctor at(isize first) { this.next = first; }
+
+    // The next byte of the file to be read.
+    public const fn isize position() { return this.next; }
+    // Where the scan's data ended, once it has: the 0xFF of the marker after it, or the file's length where the file
+    // ended first.
+    public const fn isize end() { return this.stopAt; }
+    public const fn bool atFileEnd() { return this.fileEnded; }
+    // A bit was needed past the scan's end, and read as 0 (JWRN_HIT_MARKER).
+    public const fn bool overran() { return this.ran; }
+    // No code of 16 bits or fewer matched (JWRN_HUFF_BAD_CODE).
+    public const fn bool bad() { return this.badCode; }
+    public fn void markBad() { this.badCode = true; }
+
+    fn void fill(ConstView<uint8> bytes) {
+        isize n = bytes.length();
+        while (this.count <= 48 && !this.stopped) {
+            if (this.next >= n) {
+                this.stopped = true;
+                this.fileEnded = true;
+                this.stopAt = n;
+                return;
+            }
+            uint8 c = bytes[this.next];
+            if (c == 0xFF) {
+                isize p = this.next + 1;
+                while (p < n && bytes[p] == 0xFF) { p = p + 1; }
+                if (p >= n) {
+                    this.stopped = true;
+                    this.fileEnded = true;
+                    this.stopAt = n;
+                    return;
+                }
+                if (bytes[p] != 0) {
+                    this.stopped = true;
+                    this.stopAt = this.next;
+                    return;
+                }
+                this.next = p + 1;
+            } else {
+                this.next = this.next + 1;
+            }
+            this.held = (this.held << 8) | cast<uint64>(c);
+            this.count = this.count + 8;
+        }
+    }
+
+    // The next `size` bits (1 to 16), not used yet: past the scan's end, zeros.
+    public fn int32 peek(ConstView<uint8> bytes, int32 size) {
+        if (this.count < size) { this.fill(bytes: bytes); }
+        if (this.count >= size) {
+            return cast<int32>((this.held >> cast<uint64>(this.count - size)) & ((1ui64 << cast<uint64>(size)) - 1));
+        }
+        return cast<int32>((this.held << cast<uint64>(size - this.count)) & ((1ui64 << cast<uint64>(size)) - 1));
+    }
+
+    // `size` bits used, of those peeked: past the scan's end, `overran`.
+    public fn void skip(int32 size) {
+        if (size > this.count) {
+            this.ran = true;
+            this.count = 0;
+            this.held = 0;
+            return;
+        }
+        this.count = this.count - size;
+        this.held = this.held & ((1ui64 << cast<uint64>(this.count)) - 1);
+    }
+
+    // The next `size` bits (0 to 16), used.
+    public fn int32 bits(ConstView<uint8> bytes, int32 size) {
+        if (size == 0) { return 0; }
+        int32 v = this.peek(bytes: bytes, size: size);
+        this.skip(size: size);
+        return v;
+    }
+
+    // Where the scan's data ends, once its last block is read: the marker after it, or the file's end.
+    public fn isize finish(ConstView<uint8> bytes) {
+        while (!this.stopped) {
+            this.count = 0;
+            this.held = 0;
+            this.fill(bytes: bytes);
+        }
+        return this.stopAt;
+    }
+}

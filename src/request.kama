@@ -1,0 +1,44 @@
+// A decode on its way (AGENTS.image.md § Decided, 5 and 9): one shape on every leg. A program asks a format's module
+// for a request, then polls it once a frame where it loads its assets:
+//
+//   DecodeRequest r = image::jpeg::request(bytes: file.view(), options: DecodeOptions.defaults());
+//   DecodeStatus s = r.poll();
+//   match (give s) { case Ready(image: img): …; case Failed(error: e): …; case Pending: { } }
+//
+// Natively the file is decoded when it is asked for and the request answers at its first poll, so a program written
+// for the web's request loses nothing natively. On the web the browser's decoder answers it, a frame or more later.
+// The bytes are read only while the request is asked for, on every leg, so the file may be dropped at once.
+
+import { std::memory::replace, Image, ImageError, ImageErrorKind };
+
+export { DecodeRequest, DecodeStatus };
+
+type enum DecodeStatus { Pending, Ready(Image image), Failed(ImageError error) }
+
+type resource DecodeRequest {
+    Optional<Image> decoded = Optional::None;
+    Optional<ImageError> refusal = Optional::None;
+
+    // A request answered as it is made: natively, every request.
+    ctor answered(Result<Image, ImageError> result) {
+        match (give result) {
+            case Ok(value: img): { this.decoded = Optional::Some(value: give img); }
+            case Err(error: e): { this.refusal = Optional::Some(value: e); }
+        };
+    }
+    friend image::jpeg::request[answered];
+
+    // Pending until the decode has answered; then Ready once, handing the image over, or Failed with what refused the
+    // file, at this poll and every one after it. A poll after Ready is Failed with `Taken`.
+    public fn DecodeStatus poll() {
+        match (this.refusal) {
+            case Some(value: e): { return DecodeStatus::Failed(error: e); }
+            case None: { }
+        };
+        Optional<Image> img = replace(place: ref this.decoded, with: Optional::None);
+        return match (give img) {
+            case Some(value: i): DecodeStatus::Ready(image: give i);
+            case None: DecodeStatus::Failed(error: ImageError.make(kind: ImageErrorKind::Taken, at: -1, chunk: 0));
+        };
+    }
+}

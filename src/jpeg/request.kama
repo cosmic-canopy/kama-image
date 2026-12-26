@@ -1,0 +1,29 @@
+// image::jpeg's decode, asked as a request (AGENTS.image.md § Decided, 9): one shape on every leg.
+//
+//   DecodeRequest r = request(bytes: file.view(), options: DecodeOptions.defaults());
+//
+// Natively the decoder of image::jpeg::detail answers it as it is asked, libjpeg-turbo's pixels at the browsers'
+// settings. On the web it is refused as `Unsupported` until the browser's decoder is behind it (ROADMAP_DETAIL.md
+// § IMG-4, step 9): a JPEG map there stays undrawn, and the native decoder adds nothing to a web build.
+
+import {
+    std::collections::ConstView,
+    image::Image, image::ImageError, image::ImageErrorKind, image::DecodeOptions, image::DecodeRequest,
+    image::jpeg::detail::decode as decodeJpeg,
+};
+
+export { request };
+
+@compileFor(!ARCH_WASM32)
+fn Result<Image, ImageError> answer(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    return decodeJpeg(bytes: bytes, options: options);
+}
+@compileFor(ARCH_WASM32)
+fn Result<Image, ImageError> answer(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    return Result::Err(error: ImageError.make(kind: ImageErrorKind::Unsupported, at: -1, chunk: 0));
+}
+
+// The JPEG in `bytes`, decoded with `options`: answered at its first poll natively.
+fn DecodeRequest request(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    return DecodeRequest.answered(result: answer(bytes: bytes, options: options));
+}
