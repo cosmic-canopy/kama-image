@@ -277,20 +277,16 @@ type resource BitReader {
     }
 
     // A restart, between two restart intervals' MCUs (process_restart, read_restart_marker): the bits left thrown
-    // away, then RST`expected` read past, with any fill bytes 0xFF before it. False where a whole byte of data was
-    // left, or the marker found is another, or the file ended first: libjpeg-turbo warns of each and reads on
-    // (JWRN_EXTRANEOUS_DATA, JWRN_MUST_RESYNC), and `end()` is where, the marker's 0xFF or the file's length.
+    // away, and any whole bytes after the segment's coded data, which libjpeg-turbo reads past too, warning of them
+    // or not as its bit buffer stands (JWRN_EXTRANEOUS_DATA; AGENTS.image.md § Decided, 9, 2026-12-26), then
+    // RST`expected` read past, with any fill bytes 0xFF before it. False where the marker found is another or the file
+    // ended first, each of which libjpeg-turbo warns of and reads on past (JWRN_MUST_RESYNC, JWRN_JPEG_EOF), and `end()`
+    // is where, the marker's 0xFF or the file's length.
     public fn bool restart(ConstView<uint8> bytes, int32 expected) {
-        bool spare = this.count >= 8;
-        while (!this.stopped) {
-            this.count = 0;
-            this.held = 0;
-            this.fill(bytes: bytes);
-            if (this.count > 0) { spare = true; }
-        }
+        this.finish(bytes: bytes);
         this.count = 0;
         this.held = 0;
-        if (this.fileEnded || spare) { return false; }
+        if (this.fileEnded) { return false; }
         isize p = this.stopAt + 1;
         while (bytes[p] == 0xFF) { p = p + 1; }
         if (cast<int32>(bytes[p]) != 0xD0 + expected) { return false; }
@@ -301,7 +297,8 @@ type resource BitReader {
         return true;
     }
 
-    // Where the scan's data ends, once its last block is read: the marker after it, or the file's end.
+    // Where the scan's data ends, once its last block is read: the marker after it, or the file's end, any whole bytes
+    // between its coded data and the marker read past, as libjpeg-turbo reads them (§ Decided, 9, 2026-12-26).
     public fn isize finish(ConstView<uint8> bytes) {
         while (!this.stopped) {
             this.count = 0;

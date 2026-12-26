@@ -51,7 +51,18 @@ fn bool reached(const ref string name) {
            || name == "ycc444-33x29-refined.jpg" || name == "ycc444-33x29-sequential-scans.jpg"
            || name == "ycc444-33x29-first-ac.jpg" || name == "ycc444-64x48-coarse.jpg"
            || name == "ycc420-33x29-sequential-each.jpg" || name == "ycc420-33x29-sequential-each-dqt.jpg"
-           || name == "ycc420-33x29-progressive-dqt.jpg";
+           || name == "ycc420-33x29-progressive-dqt.jpg"
+           // step 7b, what libjpeg-turbo warns of or counts silently and reads past, the picture whole, which the
+           // decoder reads past too: bytes after a segment's coded data, before a restart marker or the marker that
+           // ends a scan, and a sequential scan's Ss, Se, Ah and Al other than 0, 63, 0 and 0
+           || name == "grey-33x29-restart2B-pad1.jpg" || name == "grey-33x29-restart2B-pad2.jpg"
+           || name == "grey-33x29-restart2B-pad7.jpg" || name == "grey-33x29-restart2B-pad8.jpg"
+           || name == "grey-33x29-restart2B-pad15.jpg" || name == "grey-33x29-restart2B-pads.jpg"
+           || name == "grey-33x29-restart2B-pad-ff.jpg" || name == "grey-33x29-restart2B-fill-pad.jpg"
+           || name == "grey-33x29-restart2B-pad-end.jpg" || name == "ycc420-33x29-pad-end.jpg"
+           || name == "ycc420-33x29-progressive-restart-pad.jpg" || name == "ycc420-33x29-progressive-pad-end.jpg"
+           || name == "grey-33x29-q30-sos-zeroes.jpg" || name == "ycc420-33x29-sos-other.jpg"
+           || name == "ycc444-33x29-sequential-scans-sos.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -234,8 +245,8 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 47) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 47 named are fixtures"); }
+    if (reachedCount == 62) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 62 named are fixtures"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
     if (damagedCount == 8) { run.pass(); }
     else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 8 jpeg-fixtures.txt lists"); }

@@ -318,8 +318,10 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   `jinit_phuff_decoder` does not. A restart interval: after each
   interval's MCUs but the scan's last, the bits left are thrown away, the restart marker due (RST0 to RST7, in turn) is
   read past with any fill bytes before it, and each DC prediction begins again at 0, and any end-of-band run ends, as
-  `process_restart` does. Its blocks past the image's edge are
-  decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
+  `process_restart` does. Bytes after a segment's coded data, before its restart marker or the marker that ends its
+  scan, are read past, as libjpeg-turbo reads them past, warning of them or not as its bit buffer stands
+  (`JWRN_EXTRANEOUS_DATA`). A sequential scan's Ss, Se, Ah and Al are read as 0, 63, 0 and 0 whatever they hold, as
+  libjpeg-turbo reads them (`JWRN_NOT_SEQUENTIAL`). Its blocks past the image's edge are decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
   JFIF APP0 is YCbCr; else an Adobe APP14's transform, 0 RGB and 1 YCbCr; else component ids `R`, `G` and `B` are RGB
   and any others YCbCr. A component sampled below the image's own is upsampled as libjpeg-turbo's `jinit_upsampler`
   chooses: fancy (triangle) at twice across, twice down or both, twice across only where it is more than 2 samples
@@ -335,8 +337,8 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   | `Truncated` | the file ends in a segment, a scan, before a restart marker or before EOI |
   | `ChunkType` | a byte that is no marker's where a marker starts |
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan of a sequential file whose first scan holds every component (`JERR_EOI_EXPECTED`) |
-  | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and 0, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a progressive file's Huffman table it does not define |
-  | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a whole byte of data left at a restart, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_EXTRANEOUS_DATA`, `JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |
+  | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a progressive file's Huffman table it does not define |
+  | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |
   | `Limit` | the image's samples, the components' and, in a file of several scans, their coefficients, past `maxBytes`, before any is allocated |
 
   A fault inside a scan's coded data is at the first byte of the entropy-coded segment that holds it: the byte after

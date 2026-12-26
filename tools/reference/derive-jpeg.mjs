@@ -1,7 +1,8 @@
 // A fixture made from another by edits cjpeg cannot write: node derive-jpeg.mjs <in.jpg> <out.jpg> <edit>[,<edit>…].
 // jpeg-fixtures.txt names the fixture it starts from as its source, and the edits, in order, as its options. Each edit
 // changes the markers before the first scan and leaves the scan's data as it is, but fill-rst, which changes the first
-// scan's restart markers alone, and dqt-after-first, which adds a segment after the first scan.
+// scan's restart markers alone, dqt-after-first, which adds a segment after the first scan, pad and pad-ff, which add
+// bytes after a scan's coded data, sos, which changes a scan's header, and the damage edits.
 //
 //   strip-dht    every DHT taken out, so the decoder installs the standard's tables in slots 0 and 1, as libjpeg-turbo's
 //                jinit_huff_decoder does for a Motion-JPEG frame. cjpeg writes the standard's tables unless it is
@@ -17,6 +18,15 @@
 //   dqt-after-first  a DQT after the first scan, redefining tables 0 and 1 with every multiplier 1 more: a component
 //                the first scan held keeps the table it latched there, and one first in a later scan latches the new
 //                one (jdinput.c's latch_quant_tables), so a file of several scans decodes otherwise than its source
+//   pad@S.N:K    K bytes of 0x55 put after scan S's entropy-coded segment N, before any fill bytes and the marker
+//                after it, N `end` for the scan's last segment, before the marker that ends the scan: the padding the
+//                XNO P10 camera writes before each restart marker (zune-image #261), which libjpeg-turbo reads past,
+//                warning of it or not as its bit buffer stands (JWRN_EXTRANEOUS_DATA), and the decoder reads past
+//                (AGENTS.image.md § Decided, 9, 2026-12-26)
+//   pad-ff@S.N:K the same, its second and third bytes 0xFF 0x00, a byte of data stuffed as B.1.1.5 writes one
+//   sos@S:A.B.C  scan S's Ss, Se and Ah/Al bytes made A, B and C, a sequential scan's that libjpeg-turbo warns of and
+//                reads as 0, 63, 0 and 0 ("there are some baseline files out there with all zeroes in these bytes",
+//                jdhuff.c:86-92, JWRN_NOT_SEQUENTIAL), as the decoder does
 //
 // The damage edits, for step 7's refusals (AGENTS.image.md § Decided, 9, 2026-12-26), each printing on stdout where it
 // put the fault, `damage <file> <libjpeg-turbo's first warning> <byte>`, for check-damage.mjs to hold
@@ -137,6 +147,42 @@ function rstSwap(f) {
     return { segments: f.segments, rest, fault: ['JWRN_MUST_RESYNC', s.ends[0]] };
 }
 
+// K bytes of 0x55, or with `stuffed` its second and third bytes 0xFF 0x00, put after scan S's segment N (`S.N:K`,
+// N `end` for its last), before the fill bytes before the marker after it.
+function pad(arg, stuffed) {
+    const [which, count] = arg.split(':');
+    const [scan, segment] = which.split('.');
+    const k = Number(count);
+    if (!(k >= 1) || (stuffed && k < 3)) throw new Error(`derive-jpeg: pad@${arg}: a count of ${count}`);
+    return (f) => {
+        const s = scans(f.rest)[Number(scan)];
+        const n = segment === 'end' ? s?.ends.length - 1 : Number(segment);
+        if (!s || !(n >= 0 && n < s.ends.length)) throw new Error(`${input}: no segment ${which}`);
+        let at = s.ends[n];
+        while (f.rest[at - 1] === 0xff) at--;
+        const run = Buffer.alloc(k, 0x55);
+        if (stuffed) { run[1] = 0xff; run[2] = 0; }
+        return { segments: f.segments, rest: Buffer.concat([f.rest.subarray(0, at), run, f.rest.subarray(at)]) };
+    };
+}
+
+// Scan S's Ss, Se and Ah/Al bytes made A, B and C (`S:A.B.C`).
+function sos(arg) {
+    const [scan, values] = arg.split(':');
+    const v = values.split('.').map(Number);
+    if (v.length !== 3 || v.some((x) => !(x >= 0 && x <= 255))) throw new Error(`derive-jpeg: sos@${arg}`);
+    return (f) => {
+        const s = scans(f.rest)[Number(scan)];
+        if (!s) throw new Error(`${input}: no scan ${scan}`);
+        const rest = Buffer.from(f.rest);
+        const spectral = s.header + 5 + 2 * rest[s.header + 4];
+        rest[spectral] = v[0];
+        rest[spectral + 1] = v[1];
+        rest[spectral + 2] = v[2];
+        return { segments: f.segments, rest };
+    };
+}
+
 function without(code) { return (f) => ({ segments: f.segments.filter((s) => s.code !== code), rest: f.rest }); }
 
 function first(code, data) {
@@ -212,7 +258,8 @@ let f = split(b);
 let fault = null;
 for (const edit of edits.split(',')) {
     const [name, arg] = edit.split('@');
-    const apply = name === 'ones' ? ones(arg, 8, middle) : name === 'ones-end' ? ones(arg, 4, twoBack) : known[edit];
+    const apply = name === 'ones' ? ones(arg, 8, middle) : name === 'ones-end' ? ones(arg, 4, twoBack)
+        : name === 'pad' ? pad(arg, false) : name === 'pad-ff' ? pad(arg, true) : name === 'sos' ? sos(arg) : known[edit];
     if (!apply) throw new Error(`derive-jpeg: no edit '${edit}'`);
     // a damage edit is the last, so the byte it names is the file's
     if (fault) throw new Error(`derive-jpeg: ${output}: an edit after its damage`);

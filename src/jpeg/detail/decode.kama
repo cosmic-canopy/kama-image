@@ -550,7 +550,6 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     isize header = scan;
     bool ended = false;
     while (!ended) {
-        isize spectral = header + 3 + 2 * inScan;
         // per_scan_setup: an interleaved scan's MCU holds at most 10 blocks (D_MAX_BLOCKS_IN_MCU, JERR_BAD_MCU_SIZE)
         if (inScan > 1) {
             isize blocks = 0;
@@ -570,8 +569,10 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
         // the entropy decoder's start_pass
         Pass pass = Pass::Sequential;
         if (!progressive) {
-            // the scan's tables (JERR_NO_HUFF_TABLE, JERR_BAD_HUFF_TABLE), then its Ss, Se, Ah and Al, where
-            // libjpeg-turbo warns if they are not 0, 63, 0 and 0 and reads on (JWRN_NOT_SEQUENTIAL)
+            // the scan's tables (JERR_NO_HUFF_TABLE, JERR_BAD_HUFF_TABLE). Its Ss, Se, Ah and Al are read as 0, 63, 0
+            // and 0 whatever they hold, as libjpeg-turbo reads them, warning where they are not (JWRN_NOT_SEQUENTIAL:
+            // "there are some baseline files out there with all zeroes in these bytes", jdhuff.c:86-92; AGENTS.image.md
+            // § Decided, 9, 2026-12-26)
             for (isize i = 0; i < inScan; i = i + 1) {
                 isize dc = dcOf[i];
                 isize ac = acOf[i];
@@ -581,9 +582,6 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                 if (!f.huff.derive(slot: dc, dc: true) || !f.huff.derive(slot: 4 + ac, dc: false)) {
                     return refuse(kind: ImageErrorKind::Header, at: header + 4 + 2 * i);
                 }
-            }
-            if (band.ss != 0 || band.se != 63 || band.ah != 0 || band.al != 0) {
-                return refuse(kind: ImageErrorKind::Header, at: spectral);
             }
         } else {
             Optional<ImageError> wrong = progression(t: ref f.huff, band: band, inScan: inScan, inFrame: inFrame, dcOf: dcOf,

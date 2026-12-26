@@ -50,7 +50,9 @@ started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 6 are bu
 (`tools/reference/jpeg.sh`), the decode request, and natively a decoder of sequential files of one scan or several and
 of progressive files, of one component or three, chroma subsampled at any whole factor, with restart intervals and
 block smoothing. Step 7's byte was decided as it started, on 2026-12-26 (§ Decided, 9), and its first part built: the
-reference reads each file a byte at a time and holds a damaged one to libjpeg-turbo's first warning and its byte.
+reference reads each file a byte at a time and holds a damaged one to libjpeg-turbo's first warning and its byte. Step
+7b's first question was decided the same day (§ Decided, 9), and its first part built: bytes after a segment's coded
+data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo reads them.
 
 ## Decided
 
@@ -444,10 +446,10 @@ reference reads each file a byte at a time and holds a damaged one to libjpeg-tu
      - **Step 5's restart is process_restart's** (`jdhuff.c:512-542`, `jdmarker.c:1138-1164`): before each MCU once
        an interval's are read, never after the scan's last, the bits left thrown away, the RSTn due read past with any
        fill bytes before it (a fixture with two before each, derived by `derive-jpeg.mjs`), n counting 0 to 7 from the
-       scan's start, and every DC prediction 0. SOF1's 16-bit tables were step 2's, held at 4:2:0 by its fixture. A
-       whole byte left before the marker, another marker and the file's end are refused, where libjpeg-turbo warns
-       (`JWRN_EXTRANEOUS_DATA`, `JWRN_MUST_RESYNC`) and reads on, which step 7 holds with its fixtures, as it does
-       step 2's bad code and data cut short.
+       scan's start, and every DC prediction 0. SOF1's 16-bit tables were step 2's, held at 4:2:0 by its fixture.
+       Another marker and the file's end are refused, where libjpeg-turbo warns (`JWRN_MUST_RESYNC`) and reads on,
+       which step 7 holds with its fixtures, as it does step 2's bad code and data cut short. A whole byte left before
+       the marker was refused too until 2026-12-26, when the owner decided it is read past (below).
      - **Step 6 is jdphuff.c, jdcoefct.c and jdinput.c's:** a file is of several scans where it is progressive or its
        first scan holds some of its components alone (`initial_setup`'s `has_multiple_scans`), and holds every
        component's coefficients to its last scan, every block an interleaved scan codes, past the image's edge too,
@@ -462,10 +464,10 @@ reference reads each file a byte at a time and holds a damaged one to libjpeg-tu
        dummy blocks. Within one `start_pass`, a table libjpeg-turbo refuses is refused before a warning it reads past
        (`JWRN_NOT_SEQUENTIAL`, `JWRN_BOGUS_PROGRESSION`), since it reads on past the warning and refuses the table.
      - **For step 7 to settle, each with its fixture:** a sequential scan whose Ss, Se, Ah and Al are not 0, 63, 0 and
-       0 is refused, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with
-       all zeroes in these bytes", `jdhuff.c:86-92`); bytes after a scan's last block and before its marker are passed
-       over, where libjpeg-turbo passes over those its bit buffer had read and warns of the rest
-       (`jdmarker.c:925-927`, `JWRN_EXTRANEOUS_DATA`); and libjpeg-turbo's fast path reads a bad Huffman code as 0
+       0, where libjpeg-turbo warns and decodes it the same ("there are some baseline files out there with all zeroes
+       in these bytes", `jdhuff.c:86-92`), and bytes after a scan's last block and before its marker, where
+       libjpeg-turbo passes over those its bit buffer had read and warns of the rest (`jdmarker.c:925-927`,
+       `JWRN_EXTRANEOUS_DATA`), each read past since the owner's answer of 2026-12-26 (below); and libjpeg-turbo's fast path reads a bad Huffman code as 0
        with no warning (`jdhuff.h:240-241`, taken while a block's worth of bytes is buffered, `jdhuff.c:783-785`),
        where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file; a
        progression libjpeg-turbo warns of (`JWRN_BOGUS_PROGRESSION`), refused; a progressive file that defines no
@@ -484,6 +486,22 @@ reference reads each file a byte at a time and holds a damaged one to libjpeg-tu
      (`jdhuff.c:783-785`) and warns of every bad code, its read position inside the segment, since its bit reader
      never reads past a marker (`jdhuff.c:301`). libjpeg-turbo, stb_image, zune-jpeg and wuffs each name a bad code by
      its kind alone.
+   - **Decided on 2026-12-26, as step 7b started: what libjpeg-turbo warns of with the picture whole is read past**
+     (the owner: "Read past (Recommended)" and "Read as 0,63,0,0 (Recommended)"; the record is kyoten's rendering.md §
+     Decided, 2026-12-26, the entry on step 7b's questions).
+     - **Bytes after a segment's coded data, before a restart marker or before the marker that ends a scan, are read
+       past,** as libjpeg-turbo, zune-jpeg, wuffs and both browsers read them past. A real camera writes them: the XNO
+       P10 puts 1 to 15 bytes of `0x55` before 28 of a photo's 29 restart markers (zune-image #261, GNOME glycin #140).
+       Whether libjpeg-turbo warns depends on its bit buffer: of that photo's 28 it warns of 24, and counts 4 with no
+       warning, adding them to the next warning (`jdhuff.c:519`, `jdmarker.c:925-927, 1142-1145`). It reads 57 bits
+       ahead on a 64-bit host and 25 on a 32-bit one (`jdhuff.h:80-93`, `jdhuff.c:282`). So its warning cannot be the
+       rule, and the bytes carry nothing.
+     - **A sequential scan's Ss, Se, Ah and Al are read as 0, 63, 0 and 0 whatever they hold,** as libjpeg-turbo
+       (`jdhuff.c:86-92`, its warning cited in 151 GitHub issues) and wuffs (`decode_jpeg.wuffs:1530-1538`) read them.
+     - Each replaces a refusal settled before: step 5's whole byte left before a restart marker, and the first item
+       above for step 7 to settle. Junk between two of a file's segments is still refused at its first byte, and the
+       rest of what this decision refuses still is. A bogus progression, for one, is real damage: mozjpeg #211's files
+       make "DC ... look glitchy".
 
 ## Where the truth is
 

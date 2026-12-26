@@ -21,6 +21,17 @@
  * Any other has no byte yet, and a damaged fixture whose first warning it is fails the run until its rule is written
  * here with that fixture.
  *
+ * Two warnings are read past in every file, as the decoder reads them past, since the picture is whole and exactly
+ * the file's (decision 9, 2026-12-26): JWRN_EXTRANEOUS_DATA for bytes after a segment's coded data, before a restart
+ * marker or the marker that ends a scan; and JWRN_NOT_SEQUENTIAL, a sequential scan's Ss, Se, Ah and Al other than
+ * 0, 63, 0 and 0, read as those (jdhuff.c:86-92). Whether libjpeg-turbo warns of the first, and at which marker,
+ * depends on where its bit buffer stands. Bytes it has read with a restart marker are counted with no warning
+ * (process_restart, jdhuff.c:519, the only count kept so), and the count is added to the next warning, at whatever
+ * marker that comes (jdmarker.c:925-927). So the warning is read past where its marker is one the file's walk reaches
+ * with nothing before it but fill bytes or a segment's coded data: a segment's end, or a table or scan header after
+ * one, whose count was kept from a restart. Junk between a file's segments stops the walk, and its warning is one a
+ * sound fixture fails on.
+ *
  * Every file is read through a source that hands libjpeg-turbo one byte a call, so decode_mcu never takes its fast
  * path, which reads a bad Huffman code as 0 with no warning (jdhuff.h:240-241, taken while 512 bytes a block are
  * buffered, jdhuff.c:783-785), and its bit reader stops at a marker, never reading past it (jdhuff.c:301). Each byte
@@ -95,10 +106,11 @@ static void src_skip(j_decompress_ptr d, long num) {
     s->bytes_in_buffer -= (size_t)num;
 }
 
-/* The first byte of each entropy-coded segment, found by walking the file as B.1.1 lays it out: each marker past any
- * fill 0xFF and its segment's length, and a scan's data to the first marker in it that is not 0xFF 0x00 or a restart
- * marker, each restart marker beginning a segment. */
-struct layout { long *starts; size_t nstarts; };
+/* The first byte of each entropy-coded segment, and the code byte of each marker reached, found by walking the file
+ * as B.1.1 lays it out: each marker past any fill 0xFF and its segment's length, and a scan's data to the first marker
+ * in it that is not 0xFF 0x00 or a restart marker, each restart marker ending a segment and beginning one. The walk
+ * stops at a byte that is not 0xFF where a marker is due, junk between two segments. */
+struct layout { long *starts; size_t nstarts; long *marks; size_t nmarks; };
 static void push(long **a, size_t *n, long v) {
     *a = realloc(*a, (*n + 1) * sizeof **a);
     (*a)[(*n)++] = v;
@@ -109,6 +121,7 @@ static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
     while (p + 3 < n && b[p] == 0xFF) {
         while (p + 3 < n && b[p + 1] == 0xFF) p++;
         unsigned c = b[p + 1];
+        push(&l->marks, &l->nmarks, (long)(p + 1));
         if (c == 0xD9) return;
         p += 2 + (((size_t)b[p + 2] << 8) | b[p + 3]);
         if (c != 0xDA) continue;
@@ -119,6 +132,7 @@ static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
             while (q < n && b[q] == 0xFF) q++;
             if (q >= n) return;
             if (b[q] == 0) { p = q + 1; continue; }
+            push(&l->marks, &l->nmarks, (long)q);
             if (b[q] >= 0xD0 && b[q] <= 0xD7) { push(&l->starts, &l->nstarts, (long)(q + 1)); p = q + 1; continue; }
             p = q - 1;
             break;
@@ -162,9 +176,19 @@ static void on_error(j_common_ptr c) {
     first_spoken(c);
     longjmp(((struct err *)c->err)->jump, 1);
 }
+/* Whether a warning is one the decoder reads past (the header's two). next_marker raises JWRN_EXTRANEOUS_DATA once it
+ * has read the marker's code, the last byte handed, which must be one the walk reached. */
+static int read_past(j_common_ptr c, int code) {
+    struct err *e = (struct err *)c->err;
+    if (code == JWRN_NOT_SEQUENTIAL) return 1;
+    if (code != JWRN_EXTRANEOUS_DATA) return 0;
+    long at = (long)e->src->handed - 1;
+    for (size_t i = 0; i < e->lay->nmarks; i++) if (e->lay->marks[i] == at) return 1;
+    return 0;
+}
 /* a warning is a level below 0; a trace message, 0 and above, is not one */
 static void on_message(j_common_ptr c, int level) {
-    if (level < 0) first_spoken(c);
+    if (level < 0 && !read_past(c, c->err->msg_code)) first_spoken(c);
 }
 
 /* `data` decoded to `space`, JCS_EXT_RGBA or JCS_GRAYSCALE: its samples, or NULL where libjpeg-turbo refused it, and
@@ -255,6 +279,7 @@ static int one(const char *path) {
     }
     free(px);
     free(lay.starts);
+    free(lay.marks);
     free(data);
     return bad;
 }
