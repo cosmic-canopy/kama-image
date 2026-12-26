@@ -44,6 +44,21 @@
 //   eoi-in-scan  an EOI put in the middle of the first scan's data, cutting it short (JWRN_HIT_MARKER), named at its 0xFF
 //   rst-swap     the first scan's first two restart markers' numbers swapped, so the first is out of turn
 //                (JWRN_MUST_RESYNC), named at its 0xFF
+//   adobe@S:T    an Adobe APP14 with transform T written before scan S's header, S 1 or later: libjpeg-turbo reads
+//                the transform once, at the first SOS (default_decompress_parms), so it reads past this one
+//   adobe-2      an Adobe APP14 written after SOI, its transform 2, which three components do not have: libjpeg-turbo
+//                warns and reads it as YCbCr (JWRN_ADOBE_XFORM, jdapimin.c:161-163), named at the transform's byte
+//   drop-scan@S  scan S's header and data taken out, so a progressive file's AC scan after it comes before its
+//                component's first DC scan (JWRN_BOGUS_PROGRESSION, jdphuff.c:130-131), named at that scan's Ss
+//   bogus@S:A.B.C  scan S's Ss, Se and Ah/Al bytes made A, B and C, a refinement's Ah other than the Al its
+//                coefficients were last sent at (JWRN_BOGUS_PROGRESSION, jdphuff.c:138-141), named at its Ss
+//   tables@S.I:V the table selectors of scan S's component I (each counted from 0) made V, Td its high four bits and
+//                Ta its low
+//   no-table@S.I:V  the same, naming a table the file does not define for a table the scan needs, which libjpeg-turbo
+//                refuses (JERR_NO_HUFF_TABLE), named at the selectors
+//   no-dht       every DHT before the first scan taken out, so a progressive file, whose scans libjpeg-turbo installs
+//                no standard tables for (jinit_phuff_decoder), has no table for its first scan's first component
+//                (JERR_NO_HUFF_TABLE), named at that component's table selectors in the scan's header
 import fs from 'node:fs';
 
 const [input, output, edits] = process.argv.slice(2);
@@ -183,6 +198,49 @@ function sos(arg) {
     };
 }
 
+// The byte of scan `s`'s Ss in `r`.
+function ssOf(r, s) { return s.header + 5 + 2 * r[s.header + 4]; }
+
+function dropScan(arg) {
+    const n = Number(arg);
+    return (f) => {
+        const s = scans(f.rest)[n];
+        if (!s || !scans(f.rest)[n + 1]) throw new Error(`${input}: no scan ${n} with one after it`);
+        // split again, since the segments after the first scan may now come before it
+        const g = split(join({ segments: f.segments, rest: Buffer.concat([f.rest.subarray(0, s.header), f.rest.subarray(s.end)]) }));
+        return { ...g, fault: ['JWRN_BOGUS_PROGRESSION', ssOf(g.rest, scans(g.rest)[n])] };
+    };
+}
+
+function bogus(arg) {
+    const edit = sos(arg);
+    return (f) => {
+        const g = edit(f);
+        return { ...g, fault: ['JWRN_BOGUS_PROGRESSION', ssOf(g.rest, scans(g.rest)[Number(arg.split(':')[0])])] };
+    };
+}
+
+// Scan S's component I's table selectors made V (`S.I:V`), and with `damage` the fault there.
+function tables(arg, damage) {
+    const [which, value] = arg.split(':');
+    const [scan, component] = which.split('.').map(Number);
+    const v = Number(value);
+    if (!(v >= 0 && v <= 255)) throw new Error(`derive-jpeg: tables@${arg}`);
+    return (f) => {
+        const s = scans(f.rest)[scan];
+        if (!s || !(component >= 0 && component < f.rest[s.header + 4])) throw new Error(`${input}: no component ${which}`);
+        const rest = Buffer.from(f.rest);
+        const at = s.header + 6 + 2 * component;
+        rest[at] = v;
+        return damage ? { segments: f.segments, rest, fault: ['JERR_NO_HUFF_TABLE', at] } : { segments: f.segments, rest };
+    };
+}
+
+function noDht(f) {
+    const segments = f.segments.filter((s) => s.code !== 0xc4);
+    return { segments, rest: f.rest, fault: ['JERR_NO_HUFF_TABLE', scans(f.rest)[0].header + 6] };
+}
+
 function without(code) { return (f) => ({ segments: f.segments.filter((s) => s.code !== code), rest: f.rest }); }
 
 function first(code, data) {
@@ -192,6 +250,23 @@ function first(code, data) {
 
 const JFIF = [0x4a, 0x46, 0x49, 0x46, 0x00, 1, 1, 0, 0, 1, 0, 1, 0, 0];
 const adobe = (transform) => [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, transform];
+
+// An Adobe APP14 with transform T before scan S's header (`S:T`), S past the first.
+function adobeBefore(arg) {
+    const [scan, transform] = arg.split(':').map(Number);
+    if (!(scan >= 1) || !(transform >= 0 && transform <= 255)) throw new Error(`derive-jpeg: adobe@${arg}`);
+    return (f) => {
+        const s = scans(f.rest)[scan];
+        if (!s) throw new Error(`${input}: no scan ${scan}`);
+        const data = adobe(transform);
+        const app14 = Buffer.concat([Buffer.from([0xff, 0xee, (data.length + 2) >> 8, (data.length + 2) & 0xff]), Buffer.from(data)]);
+        return { segments: f.segments, rest: Buffer.concat([f.rest.subarray(0, s.header), app14, f.rest.subarray(s.header)]) };
+    };
+}
+
+// An Adobe APP14 after SOI whose transform three components do not have, its fault the transform's byte: SOI's two,
+// the marker's four, then the data's twelfth.
+function adobeBogus(f) { return { ...first(0xee, adobe(2))(f), faultInFile: ['JWRN_ADOBE_XFORM', 2 + 4 + 11] }; }
 
 // The frame header's component ids and the first scan's, from 4.
 function renumber(f) {
@@ -252,19 +327,23 @@ const known = {
     'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
     'add-jfif': first(0xe0, JFIF), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
     'fill-rst': fillRst, 'dqt-after-first': dqtAfterFirst, 'cut-scan': cutScan, 'eoi-in-scan': eoiInScan,
-    'rst-swap': rstSwap,
+    'rst-swap': rstSwap, 'adobe-2': adobeBogus, 'no-dht': noDht,
 };
 let f = split(b);
 let fault = null;
 for (const edit of edits.split(',')) {
     const [name, arg] = edit.split('@');
     const apply = name === 'ones' ? ones(arg, 8, middle) : name === 'ones-end' ? ones(arg, 4, twoBack)
-        : name === 'pad' ? pad(arg, false) : name === 'pad-ff' ? pad(arg, true) : name === 'sos' ? sos(arg) : known[edit];
+        : name === 'pad' ? pad(arg, false) : name === 'pad-ff' ? pad(arg, true) : name === 'sos' ? sos(arg)
+        : name === 'drop-scan' ? dropScan(arg) : name === 'bogus' ? bogus(arg)
+        : name === 'tables' ? tables(arg, false) : name === 'no-table' ? tables(arg, true)
+        : name === 'adobe' ? adobeBefore(arg) : known[edit];
     if (!apply) throw new Error(`derive-jpeg: no edit '${edit}'`);
     // a damage edit is the last, so the byte it names is the file's
     if (fault) throw new Error(`derive-jpeg: ${output}: an edit after its damage`);
     f = apply(f);
     if (f.fault) fault = [f.fault[0], inFile(f, f.fault[1])];
+    if (f.faultInFile) fault = f.faultInFile;
 }
 fs.writeFileSync(output, join(f));
 if (fault) console.log(`damage ${output.split(/[\\/]/).pop()} ${fault[0]} ${fault[1]}`);

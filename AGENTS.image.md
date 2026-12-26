@@ -52,7 +52,9 @@ of progressive files, of one component or three, chroma subsampled at any whole 
 block smoothing. Step 7's byte was decided as it started, on 2026-12-26 (§ Decided, 9), and its first part built: the
 reference reads each file a byte at a time and holds a damaged one to libjpeg-turbo's first warning and its byte. Step
 7b's first question was decided the same day (§ Decided, 9), and its first part built: bytes after a segment's coded
-data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo reads them.
+data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo reads them. Its second holds three
+refusals to libjpeg-turbo, each at its byte: an Adobe transform past 1, read once at the first scan; a bogus
+progression; and a Huffman table a scan needs and the file does not define.
 
 ## Decided
 
@@ -471,7 +473,8 @@ data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo r
        with no warning (`jdhuff.h:240-241`, taken while a block's worth of bytes is buffered, `jdhuff.c:783-785`),
        where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file; a
        progression libjpeg-turbo warns of (`JWRN_BOGUS_PROGRESSION`), refused; a progressive file that defines no
-       Huffman table, refused as libjpeg-turbo refuses it; an end-of-band run past a restart marker, which cjpeg never
+       Huffman table, refused as libjpeg-turbo refuses it, each held since 2026-12-26 with an Adobe transform past 1
+       and any scan's table the file does not define; an end-of-band run past a restart marker, which cjpeg never
        writes and `process_restart` ends; a band's first AC scan sent twice, which cjpeg refuses to write and
        libjpeg-turbo reads with no warning, its first scan's odd coefficients then left for a refinement to find their
        bit at Al set (`decode_mcu_AC_refine`'s "do nothing if already set it"); and for `partial`, the coefficient bits of the scan before the one cut short,

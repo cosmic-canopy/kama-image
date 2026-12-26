@@ -94,3 +94,27 @@ ycc420-33x29-progressive-pad-end ycc420-33x29-progressive.jpg pad@0.end:9,pad@9.
 grey-33x29-q30-sos-zeroes     grey-33x29-q30.jpg  sos@0:0.0.0
 ycc420-33x29-sos-other        ycc420-33x29.jpg    sos@0:1.62.17
 ycc444-33x29-sequential-scans-sos ycc444-33x29-sequential-scans.jpg sos@1:0.0.0
+# step 7b's refusals, each a damaged file held to libjpeg-turbo's first warning and the byte decision 9 names: an Adobe
+# transform three components do not have, at its byte; a progression libjpeg-turbo warns of, an AC scan before its
+# component's first DC scan and a refinement's Ah other than its coefficients' last Al, each at its scan's Ss; and a
+# Huffman table a scan needs and the file does not define, at the table selectors of the first component lacking one:
+# a progressive file with none, a sequential scan's DC table and its AC table, a progressive AC scan's and a first DC
+# scan's third component's, and a selector past the four tables, sequential and progressive. A DC refinement needs no
+# table, so its selectors may name none (a sound fixture)
+ycc420-33x29-progressive-refine-tables ycc420-33x29-progressive.jpg tables@6.0:51
+# and an Adobe transform is read once, at the first scan, as default_decompress_parms reads it: one after it is read
+# past, even one three components do not have, and one before it refused although a good one follows; of two before
+# it, the last is read (examine_app14 keeps each one's), here 1 after 0
+ycc444-33x29-sequential-scans-adobe2-after ycc444-33x29-sequential-scans.jpg strip-app0,adobe@1:2
+ycc444-17x13-adobe0-adobe1    ycc444-17x13.jpg    strip-app0,adobe-1,adobe-0
+damaged-ycc444-17x13-adobe2   ycc444-17x13.jpg    strip-app0,adobe-2
+damaged-ycc444-33x29-sequential-scans-adobe2-before ycc444-33x29-sequential-scans.jpg strip-app0,adobe@1:1,adobe-2
+damaged-ycc420-33x29-progressive-ac-first ycc420-33x29-progressive.jpg drop-scan@0
+damaged-ycc420-33x29-progressive-ah ycc420-33x29-progressive.jpg bogus@5:1.63.50
+damaged-ycc420-33x29-progressive-no-dht ycc420-33x29-progressive.jpg no-dht
+damaged-ycc420-33x29-no-dc-table ycc420-33x29.jpg  no-table@0.1:33
+damaged-ycc420-33x29-no-ac-table ycc420-33x29.jpg  no-table@0.2:3
+damaged-ycc420-33x29-progressive-no-ac-table ycc420-33x29-progressive.jpg no-table@1.0:3
+damaged-ycc420-33x29-progressive-no-dc-table ycc420-33x29-progressive.jpg no-table@0.2:48
+damaged-ycc420-33x29-ac-table-past-3 ycc420-33x29.jpg  no-table@0.2:21
+damaged-ycc420-33x29-progressive-dc-table-past-3 ycc420-33x29-progressive.jpg no-table@0.1:240

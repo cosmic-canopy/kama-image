@@ -54,7 +54,9 @@ fn bool reached(const ref string name) {
            || name == "ycc420-33x29-progressive-dqt.jpg"
            // step 7b, what libjpeg-turbo warns of or counts silently and reads past, the picture whole, which the
            // decoder reads past too: bytes after a segment's coded data, before a restart marker or the marker that
-           // ends a scan, and a sequential scan's Ss, Se, Ah and Al other than 0, 63, 0 and 0
+           // ends a scan, and a sequential scan's Ss, Se, Ah and Al other than 0, 63, 0 and 0; and what libjpeg-turbo
+           // reads without a word: a DC refinement's table selectors, which name no table it needs, and an Adobe
+           // transform after the first scan, the colour model chosen there, from the last Adobe marker before it
            || name == "grey-33x29-restart2B-pad1.jpg" || name == "grey-33x29-restart2B-pad2.jpg"
            || name == "grey-33x29-restart2B-pad7.jpg" || name == "grey-33x29-restart2B-pad8.jpg"
            || name == "grey-33x29-restart2B-pad15.jpg" || name == "grey-33x29-restart2B-pads.jpg"
@@ -62,7 +64,8 @@ fn bool reached(const ref string name) {
            || name == "grey-33x29-restart2B-pad-end.jpg" || name == "ycc420-33x29-pad-end.jpg"
            || name == "ycc420-33x29-progressive-restart-pad.jpg" || name == "ycc420-33x29-progressive-pad-end.jpg"
            || name == "grey-33x29-q30-sos-zeroes.jpg" || name == "ycc420-33x29-sos-other.jpg"
-           || name == "ycc444-33x29-sequential-scans-sos.jpg";
+           || name == "ycc444-33x29-sequential-scans-sos.jpg" || name == "ycc420-33x29-progressive-refine-tables.jpg"
+           || name == "ycc444-33x29-sequential-scans-adobe2-after.jpg" || name == "ycc444-17x13-adobe0-adobe1.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -137,10 +140,14 @@ fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> fi
     }
 }
 
-// The kind decision 9 gives what libjpeg-turbo's first warning names: a damaged scan's data, or the file ending first.
-// None for a warning no damaged fixture has needed yet, which fails its case until one is decided.
+// The kind decision 9 gives what libjpeg-turbo's first warning names: a damaged scan's data, the file ending first, or
+// a header the decoder cannot read as the file means it. None for a warning no damaged fixture has needed yet, which
+// fails its case until one is decided.
 fn Optional<ImageErrorKind> kindOf(const ref string libjpeg) {
     if (libjpeg == "JWRN_JPEG_EOF") { return Optional::Some(value: ImageErrorKind::Truncated); }
+    if (libjpeg == "JWRN_ADOBE_XFORM" || libjpeg == "JWRN_BOGUS_PROGRESSION" || libjpeg == "JERR_NO_HUFF_TABLE") {
+        return Optional::Some(value: ImageErrorKind::Header);
+    }
     if (libjpeg == "JWRN_HUFF_BAD_CODE" || libjpeg == "JWRN_HIT_MARKER" || libjpeg == "JWRN_MUST_RESYNC") {
         return Optional::Some(value: ImageErrorKind::Data);
     }
@@ -245,9 +252,9 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 62) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 62 named are fixtures"); }
+    if (reachedCount == 65) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 65 named are fixtures"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
-    if (damagedCount == 8) { run.pass(); }
-    else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 8 jpeg-fixtures.txt lists"); }
+    if (damagedCount == 19) { run.pass(); }
+    else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 19 jpeg-fixtures.txt lists"); }
 }

@@ -17,6 +17,13 @@
  *   JWRN_HIT_MARKER       the 0xFF of the marker that cut the segment short, the last two bytes read
  *   JWRN_MUST_RESYNC      the 0xFF of the restart marker out of turn, the last two bytes read
  *   JWRN_JPEG_EOF         the file's length
+ *   JWRN_ADOBE_XFORM      the transform's byte of the last Adobe APP14 before the first scan, the one
+ *                         default_decompress_parms reads once, at the first SOS (examine_app14 keeps each one's)
+ *   JWRN_BOGUS_PROGRESSION  the Ss of the scan whose header was the last read, its third byte from the end:
+ *                         start_pass_phuff_decoder warns as the scan starts, before any of its data is read
+ *   JERR_NO_HUFF_TABLE    the table selectors, in the scan header last read, of the first of its components whose
+ *                         table is not defined, as start_pass makes each in turn (a sequential scan's DC then AC, a
+ *                         progressive first DC scan's DC, an AC scan's AC; jpeg_make_d_derived_tbl)
  *
  * Any other has no byte yet, and a damaged fixture whose first warning it is fails the run until its rule is written
  * here with that fixture.
@@ -110,21 +117,28 @@ static void src_skip(j_decompress_ptr d, long num) {
  * as B.1.1 lays it out: each marker past any fill 0xFF and its segment's length, and a scan's data to the first marker
  * in it that is not 0xFF 0x00 or a restart marker, each restart marker ending a segment and beginning one. The walk
  * stops at a byte that is not 0xFF where a marker is due, junk between two segments. */
-struct layout { long *starts; size_t nstarts; long *marks; size_t nmarks; };
+struct layout { long *starts; size_t nstarts; long *marks; size_t nmarks; long adobe; int scanned; };
 static void push(long **a, size_t *n, long v) {
     *a = realloc(*a, (*n + 1) * sizeof **a);
     (*a)[(*n)++] = v;
 }
 static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
     memset(l, 0, sizeof *l);
+    l->adobe = -1;
     size_t p = 2;
     while (p + 3 < n && b[p] == 0xFF) {
         while (p + 3 < n && b[p + 1] == 0xFF) p++;
         unsigned c = b[p + 1];
         push(&l->marks, &l->nmarks, (long)(p + 1));
         if (c == 0xD9) return;
-        p += 2 + (((size_t)b[p + 2] << 8) | b[p + 3]);
+        size_t length = ((size_t)b[p + 2] << 8) | b[p + 3];
+        /* examine_app14's Adobe marker: 12 bytes of data or more, beginning "Adobe" */
+        if (c == 0xEE && !l->scanned && length >= 2 + 12 && p + 4 + 12 <= n && memcmp(b + p + 4, "Adobe", 5) == 0) {
+            l->adobe = (long)(p + 4 + 11);
+        }
+        p += 2 + length;
         if (c != 0xDA) continue;
+        l->scanned = 1;
         push(&l->starts, &l->nstarts, (long)p);
         while (p < n) {
             if (b[p] != 0xFF) { p++; continue; }
@@ -160,6 +174,22 @@ static long byte_of(j_common_ptr c, int code) {
     struct err *e = (struct err *)c->err;
     long handed = (long)e->src->handed;
     if (code == JWRN_JPEG_EOF) return (long)e->src->n;
+    if (code == JWRN_ADOBE_XFORM) return e->lay->adobe;
+    if (code == JWRN_BOGUS_PROGRESSION) return handed - 3;
+    if (code == JERR_NO_HUFF_TABLE) {
+        j_decompress_ptr d = (j_decompress_ptr)c;
+        int ns = d->comps_in_scan;
+        int dc = !d->progressive_mode || (d->Ss == 0 && d->Ah == 0);
+        int ac = !d->progressive_mode || d->Ss != 0;
+        for (int i = 0; i < ns; i++) {
+            int td = d->cur_comp_info[i]->dc_tbl_no, ta = d->cur_comp_info[i]->ac_tbl_no;
+            int noDc = dc && (td < 0 || td >= NUM_HUFF_TBLS || d->dc_huff_tbl_ptrs[td] == NULL);
+            int noAc = ac && (ta < 0 || ta >= NUM_HUFF_TBLS || d->ac_huff_tbl_ptrs[ta] == NULL);
+            /* the header ends at the byte before `handed`: its length, Ns, then each component's id and selectors */
+            if (noDc || noAc) return handed - (6 + 2 * ns) + 4 + 2 * i;
+        }
+        return -1;
+    }
     if (code == JWRN_HUFF_BAD_CODE) return at_or_before(e->lay->starts, e->lay->nstarts, handed - 1);
     if (code == JWRN_HIT_MARKER || code == JWRN_MUST_RESYNC) return handed - 2;
     return -1;
