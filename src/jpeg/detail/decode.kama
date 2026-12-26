@@ -626,7 +626,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                                             last: ref dcLast, eobrun: ref eobrun, coefs: ref block, at: 0);
                             }
                             last[i] = dcLast;
-                            if (!fits || r.bad()) { return refuse(kind: ImageErrorKind::Data, at: r.position()); }
+                            if (!fits || r.bad()) { return refuse(kind: ImageErrorKind::Data, at: r.segment()); }
                             if (r.overran()) {
                                 return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end());
                             }

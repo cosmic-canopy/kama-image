@@ -184,6 +184,7 @@ type resource HuffTables {
 // byte after 0xFF (past any more 0xFF) is a marker.
 type resource BitReader {
     isize next;
+    isize segmentAt;      // the first byte of the entropy-coded segment being read
     uint64 held = 0;      // the bits read and not yet used, the next one the highest of `count`
     int32 count = 0;
     bool stopped = false;  // a marker, or the file's end, reached
@@ -192,10 +193,17 @@ type resource BitReader {
     bool ran = false;
     bool badCode = false;
 
-    public ctor at(isize first) { this.next = first; }
+    public ctor at(isize first) {
+        this.next = first;
+        this.segmentAt = first;
+    }
 
     // The next byte of the file to be read.
     public const fn isize position() { return this.next; }
+    // The first byte of the entropy-coded segment being read: the scan's first byte of data, or the byte after the
+    // restart marker before it. A fault inside a segment's coded data is named here (AGENTS.image.md § Decided, 9,
+    // 2026-12-26), since `position()` is wherever the reader's look-ahead stood.
+    public const fn isize segment() { return this.segmentAt; }
     // Where the scan's data ended, once it has: the 0xFF of the marker after it, or the file's length where the file
     // ended first.
     public const fn isize end() { return this.stopAt; }
@@ -287,6 +295,7 @@ type resource BitReader {
         while (bytes[p] == 0xFF) { p = p + 1; }
         if (cast<int32>(bytes[p]) != 0xD0 + expected) { return false; }
         this.next = p + 1;
+        this.segmentAt = p + 1;
         this.stopped = false;
         this.stopAt = -1;
         return true;

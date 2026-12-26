@@ -17,6 +17,23 @@
 //   dqt-after-first  a DQT after the first scan, redefining tables 0 and 1 with every multiplier 1 more: a component
 //                the first scan held keeps the table it latched there, and one first in a later scan latches the new
 //                one (jdinput.c's latch_quant_tables), so a file of several scans decodes otherwise than its source
+//
+// The damage edits, for step 7's refusals (AGENTS.image.md § Decided, 9, 2026-12-26), each printing on stdout where it
+// put the fault, `damage <file> <libjpeg-turbo's first warning> <byte>`, for check-damage.mjs to hold
+// expected-jpeg.c's byte to, as the decision names it:
+//
+//   ones@S.N     64 bits of 1, 0xFF 0x00 eight times, put in the middle of scan S's entropy-coded segment N (each
+//                counted from 0), where no 0xFF before it is split from its 0x00. Within 27 bits of it a code starts,
+//                and no code is all 1s (jdhuff.c's jpeg_make_d_derived_tbl), so 16 of them are a bad code
+//                (JWRN_HUFF_BAD_CODE), named at the segment's first byte
+//   ones-end@S.N 32 bits of 1 put two bytes before the end of scan S's segment N, near enough the marker after it
+//                that libjpeg-turbo's bit reader has read that marker when it finds the bad code (its unread_marker
+//                set, as a build of expected-jpeg.c printing it showed on 2026-12-26), which is still named at the
+//                segment's first byte
+//   cut-scan     the file cut in the middle of its first scan's data (JWRN_JPEG_EOF), named at its length
+//   eoi-in-scan  an EOI put in the middle of the first scan's data, cutting it short (JWRN_HIT_MARKER), named at its 0xFF
+//   rst-swap     the first scan's first two restart markers' numbers swapped, so the first is out of turn
+//                (JWRN_MUST_RESYNC), named at its 0xFF
 import fs from 'node:fs';
 
 const [input, output, edits] = process.argv.slice(2);
@@ -39,6 +56,86 @@ function split(b) {
 }
 
 function join(f) { return Buffer.concat([Buffer.from([0xff, 0xd8]), ...f.segments.map((s) => s.bytes), f.rest]); }
+
+// Where `rest`'s byte `at` is in the file join() writes.
+function inFile(f, at) { return 2 + f.segments.reduce((n, s) => n + s.bytes.length, 0) + at; }
+
+// The scans of `rest`, each its header's 0xFF, its entropy-coded segments' first bytes, each segment's end (the 0xFF
+// of the marker after it) and the scan's end, the 0xFF of the first marker after its data that is not a restart.
+function scans(r) {
+    const out = [];
+    let at = 0;
+    while (at + 1 < r.length && r[at] === 0xff && r[at + 1] === 0xda) {
+        const data = at + 2 + ((r[at + 2] << 8) | r[at + 3]);
+        const starts = [data], ends = [];
+        let i = data;
+        for (;;) {
+            if (i >= r.length) throw new Error(`${input}: a scan with no end`);
+            if (r[i] !== 0xff) { i++; continue; }
+            let q = i + 1;
+            while (r[q] === 0xff) q++;
+            if (r[q] === 0) { i = q + 1; continue; }
+            ends.push(q - 1);
+            if (r[q] >= 0xd0 && r[q] <= 0xd7) { starts.push(q + 1); i = q + 1; continue; }
+            out.push({ header: at, starts, ends, end: q - 1 });
+            at = q - 1;
+            break;
+        }
+        // past the segments between this scan and the next, to its SOS or to EOI
+        while (at + 1 < r.length && r[at + 1] !== 0xda && r[at + 1] !== 0xd9) at += 2 + ((r[at + 2] << 8) | r[at + 3]);
+    }
+    return out;
+}
+
+// A byte of segment [from, to) near its middle that no 0xFF before it is split from.
+function middle(r, from, to) {
+    let at = (from + to) >> 1;
+    while (at > from && r[at - 1] === 0xff) at++;
+    if (at >= to) throw new Error(`${input}: no middle in [${from}, ${to})`);
+    return at;
+}
+
+// `bytes` 0xFF 0x00 pairs, put in scan S's segment N where `where` says, from its first byte and its end
+function ones(which, bytes, where) {
+    const [scan, segment] = which.split('.').map(Number);
+    return (f) => {
+        const s = scans(f.rest)[scan];
+        if (!s || segment >= s.starts.length) throw new Error(`${input}: no segment ${which}`);
+        const at = where(f.rest, s.starts[segment], s.ends[segment]);
+        const run = Buffer.from(Array.from({ length: bytes }, () => [0xff, 0]).flat());
+        const rest = Buffer.concat([f.rest.subarray(0, at), run, f.rest.subarray(at)]);
+        return { segments: f.segments, rest, fault: ['JWRN_HUFF_BAD_CODE', s.starts[segment]] };
+    };
+}
+
+// Two bytes before the segment's end, or the 0xFF before it where that byte is a 0xFF 0x00's 0x00
+function twoBack(r, from, to) {
+    const at = r[to - 3] === 0xff && r[to - 2] === 0 ? to - 3 : to - 2;
+    if (at <= from) throw new Error(`${input}: a segment of fewer than three bytes at ${from}`);
+    return at;
+}
+
+function cutScan(f) {
+    const s = scans(f.rest)[0];
+    const at = middle(f.rest, s.starts[0], s.end);
+    return { segments: f.segments, rest: Buffer.from(f.rest.subarray(0, at)), fault: ['JWRN_JPEG_EOF', at] };
+}
+
+function eoiInScan(f) {
+    const s = scans(f.rest)[0];
+    const at = middle(f.rest, s.starts[0], s.ends[0]);
+    const rest = Buffer.concat([f.rest.subarray(0, at), Buffer.from([0xff, 0xd9]), f.rest.subarray(at)]);
+    return { segments: f.segments, rest, fault: ['JWRN_HIT_MARKER', at] };
+}
+
+function rstSwap(f) {
+    const s = scans(f.rest)[0];
+    if (s.starts.length < 3) throw new Error(`${input}: fewer than two restart markers in its first scan`);
+    const rest = Buffer.from(f.rest);
+    const a = s.starts[1] - 1, b = s.starts[2] - 1;
+    [rest[a], rest[b]] = [rest[b], rest[a]];
+    return { segments: f.segments, rest, fault: ['JWRN_MUST_RESYNC', s.ends[0]] };
+}
 
 function without(code) { return (f) => ({ segments: f.segments.filter((s) => s.code !== code), rest: f.rest }); }
 
@@ -108,11 +205,19 @@ function dqtAfterFirst(f) {
 const known = {
     'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
     'add-jfif': first(0xe0, JFIF), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
-    'fill-rst': fillRst, 'dqt-after-first': dqtAfterFirst,
+    'fill-rst': fillRst, 'dqt-after-first': dqtAfterFirst, 'cut-scan': cutScan, 'eoi-in-scan': eoiInScan,
+    'rst-swap': rstSwap,
 };
 let f = split(b);
+let fault = null;
 for (const edit of edits.split(',')) {
-    if (!known[edit]) throw new Error(`derive-jpeg: no edit '${edit}'`);
-    f = known[edit](f);
+    const [name, arg] = edit.split('@');
+    const apply = name === 'ones' ? ones(arg, 8, middle) : name === 'ones-end' ? ones(arg, 4, twoBack) : known[edit];
+    if (!apply) throw new Error(`derive-jpeg: no edit '${edit}'`);
+    // a damage edit is the last, so the byte it names is the file's
+    if (fault) throw new Error(`derive-jpeg: ${output}: an edit after its damage`);
+    f = apply(f);
+    if (f.fault) fault = [f.fault[0], inFile(f, f.fault[1])];
 }
 fs.writeFileSync(output, join(f));
+if (fault) console.log(`damage ${output.split(/[\\/]/).pop()} ${fault[0]} ${fault[1]}`);

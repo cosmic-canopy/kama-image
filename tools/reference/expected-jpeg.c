@@ -7,13 +7,39 @@
  *   expected-jpeg <dir>/<file.jpg>...
  *
  * A decoded file is its size, its format and the CRC-32 of its samples in the layout `Image.bytes()` hands out. A
- * fixture libjpeg-turbo warns on fails the run: every crafted fixture must decode with none, and a damaged file's
- * refusal is a later step's. tools/reference/jpeg.sh builds libjpeg-turbo without SIMD and runs it. */
+ * damaged file, one named damaged-*, is libjpeg-turbo's first warning or its refusal, whichever comes first: its
+ * message code, and the byte it names, as decided on 2026-12-26 (decision 9). libjpeg-turbo names no byte, so the
+ * byte is found from where it stood when it spoke:
+ *
+ *   JWRN_HUFF_BAD_CODE    the first byte of the entropy-coded segment holding the byte last read: the byte after its
+ *                         scan's header, or after the restart marker before it. The bit reader never reads past a
+ *                         marker, and a marker it has read ends at the byte before the next segment's first
+ *   JWRN_HIT_MARKER       the 0xFF of the marker that cut the segment short, the last two bytes read
+ *   JWRN_MUST_RESYNC      the 0xFF of the restart marker out of turn, the last two bytes read
+ *   JWRN_JPEG_EOF         the file's length
+ *
+ * Any other has no byte yet, and a damaged fixture whose first warning it is fails the run until its rule is written
+ * here with that fixture.
+ *
+ * Every file is read through a source that hands libjpeg-turbo one byte a call, so decode_mcu never takes its fast
+ * path, which reads a bad Huffman code as 0 with no warning (jdhuff.h:240-241, taken while 512 bytes a block are
+ * buffered, jdhuff.c:783-785), and its bit reader stops at a marker, never reading past it (jdhuff.c:301). Each byte
+ * read is so where libjpeg-turbo stood, at most one past it. A fixture not named damaged-* that libjpeg-turbo warns
+ * on fails the run, and so does a damaged one it reads with no warning. tools/reference/jpeg.sh builds libjpeg-turbo
+ * without SIMD and runs it. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <jpeglib.h>
+#include <jerror.h>
+
+/* libjpeg-turbo's message codes by name, from jerror.h's own list: the enum came with the first inclusion */
+#define JMESSAGE(code, string) #code,
+static const char *const g_codes[] = {
+#include <jerror.h>
+    NULL
+};
 
 static unsigned long g_crc[256];
 static void crc_init(void) {
@@ -35,37 +61,143 @@ static const char *base(const char *path) {
     return s ? s + 1 : path;
 }
 
-struct err { struct jpeg_error_mgr pub; jmp_buf jump; int warned; char msg[JMSG_LENGTH_MAX]; };
-static void on_error(j_common_ptr c) {
+/* The file, handed to libjpeg-turbo a byte a call, then a fake EOI, as jdatasrc.c's fill_mem_input_buffer gives one */
+struct bytes {
+    struct jpeg_source_mgr pub;
+    const unsigned char *data;
+    size_t n, handed;
+};
+static const JOCTET g_eoi[2] = { 0xFF, JPEG_EOI };
+static void src_init(j_decompress_ptr d) { (void)d; }
+static void src_term(j_decompress_ptr d) { (void)d; }
+static boolean src_fill(j_decompress_ptr d) {
+    struct bytes *s = (struct bytes *)d->src;
+    if (s->handed < s->n) {
+        s->pub.next_input_byte = s->data + s->handed;
+        s->pub.bytes_in_buffer = 1;
+        s->handed++;
+    } else {
+        WARNMS(d, JWRN_JPEG_EOF);
+        s->pub.next_input_byte = g_eoi;
+        s->pub.bytes_in_buffer = 2;
+    }
+    return TRUE;
+}
+/* as jdatasrc.c's skip_input_data */
+static void src_skip(j_decompress_ptr d, long num) {
+    struct jpeg_source_mgr *s = d->src;
+    if (num <= 0) return;
+    while (num > (long)s->bytes_in_buffer) {
+        num -= (long)s->bytes_in_buffer;
+        (void)(*s->fill_input_buffer)(d);
+    }
+    s->next_input_byte += num;
+    s->bytes_in_buffer -= (size_t)num;
+}
+
+/* The first byte of each entropy-coded segment, found by walking the file as B.1.1 lays it out: each marker past any
+ * fill 0xFF and its segment's length, and a scan's data to the first marker in it that is not 0xFF 0x00 or a restart
+ * marker, each restart marker beginning a segment. */
+struct layout { long *starts; size_t nstarts; };
+static void push(long **a, size_t *n, long v) {
+    *a = realloc(*a, (*n + 1) * sizeof **a);
+    (*a)[(*n)++] = v;
+}
+static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
+    memset(l, 0, sizeof *l);
+    size_t p = 2;
+    while (p + 3 < n && b[p] == 0xFF) {
+        while (p + 3 < n && b[p + 1] == 0xFF) p++;
+        unsigned c = b[p + 1];
+        if (c == 0xD9) return;
+        p += 2 + (((size_t)b[p + 2] << 8) | b[p + 3]);
+        if (c != 0xDA) continue;
+        push(&l->starts, &l->nstarts, (long)p);
+        while (p < n) {
+            if (b[p] != 0xFF) { p++; continue; }
+            size_t q = p + 1;
+            while (q < n && b[q] == 0xFF) q++;
+            if (q >= n) return;
+            if (b[q] == 0) { p = q + 1; continue; }
+            if (b[q] >= 0xD0 && b[q] <= 0xD7) { push(&l->starts, &l->nstarts, (long)(q + 1)); p = q + 1; continue; }
+            p = q - 1;
+            break;
+        }
+    }
+}
+/* the greatest of `a` at or before `at`, or -1 */
+static long at_or_before(const long *a, size_t n, long at) {
+    long best = -1;
+    for (size_t i = 0; i < n; i++) if (a[i] <= at && a[i] > best) best = a[i];
+    return best;
+}
+
+struct err {
+    struct jpeg_error_mgr pub;
+    jmp_buf jump;
+    int spoke, code;
+    long at;
+    char msg[JMSG_LENGTH_MAX];
+    struct bytes *src;
+    const struct layout *lay;
+};
+/* The byte libjpeg-turbo's first warning or refusal names, from where it stood (the header's table), or -1 */
+static long byte_of(j_common_ptr c, int code) {
     struct err *e = (struct err *)c->err;
+    long handed = (long)e->src->handed;
+    if (code == JWRN_JPEG_EOF) return (long)e->src->n;
+    if (code == JWRN_HUFF_BAD_CODE) return at_or_before(e->lay->starts, e->lay->nstarts, handed - 1);
+    if (code == JWRN_HIT_MARKER || code == JWRN_MUST_RESYNC) return handed - 2;
+    return -1;
+}
+static void first_spoken(j_common_ptr c) {
+    struct err *e = (struct err *)c->err;
+    if (e->spoke) return;
+    e->spoke = 1;
+    e->code = c->err->msg_code;
+    e->at = byte_of(c, e->code);
     (*c->err->format_message)(c, e->msg);
-    longjmp(e->jump, 1);
+}
+static void on_error(j_common_ptr c) {
+    first_spoken(c);
+    longjmp(((struct err *)c->err)->jump, 1);
 }
 /* a warning is a level below 0; a trace message, 0 and above, is not one */
 static void on_message(j_common_ptr c, int level) {
-    struct err *e = (struct err *)c->err;
-    if (level < 0 && !e->warned) { e->warned = 1; (*c->err->format_message)(c, e->msg); }
+    if (level < 0) first_spoken(c);
 }
 
-/* `data` decoded to `space`, JCS_EXT_RGBA or JCS_GRAYSCALE: its samples, or NULL with `why` where libjpeg-turbo
- * failed or warned. `grey` says whether the file is one component. */
-static unsigned char *decode(const unsigned char *data, unsigned long n, J_COLOR_SPACE space, int *w, int *h,
-                             size_t *bytes, int *grey, char *why) {
+/* `data` decoded to `space`, JCS_EXT_RGBA or JCS_GRAYSCALE: its samples, or NULL where libjpeg-turbo refused it, and
+ * in `e` its first warning or refusal. `grey` says whether the file is one component. */
+static unsigned char *decode(const unsigned char *data, unsigned long n, const struct layout *lay, J_COLOR_SPACE space,
+                             int *w, int *h, size_t *bytes, int *grey, struct err *e) {
     struct jpeg_decompress_struct d;
-    struct err e;
+    struct bytes src;
     unsigned char *volatile px = NULL;
-    d.err = jpeg_std_error(&e.pub);
-    e.pub.error_exit = on_error;
-    e.pub.emit_message = on_message;
-    e.warned = 0;
-    if (setjmp(e.jump)) {
-        strcpy(why, e.msg);
+    d.err = jpeg_std_error(&e->pub);
+    e->pub.error_exit = on_error;
+    e->pub.emit_message = on_message;
+    e->spoke = 0;
+    e->code = 0;
+    e->at = -1;
+    e->msg[0] = 0;
+    e->src = &src;
+    e->lay = lay;
+    if (setjmp(e->jump)) {
         jpeg_destroy_decompress(&d);
         free(px);
         return NULL;
     }
     jpeg_create_decompress(&d);
-    jpeg_mem_src(&d, data, n);
+    memset(&src, 0, sizeof src);
+    src.pub.init_source = src_init;
+    src.pub.fill_input_buffer = src_fill;
+    src.pub.skip_input_data = src_skip;
+    src.pub.resync_to_restart = jpeg_resync_to_restart;
+    src.pub.term_source = src_term;
+    src.data = data;
+    src.n = n;
+    d.src = &src.pub;
     jpeg_read_header(&d, TRUE);
     *grey = d.num_components == 1;
     d.out_color_space = space;
@@ -84,11 +216,6 @@ static unsigned char *decode(const unsigned char *data, unsigned long n, J_COLOR
     }
     jpeg_finish_decompress(&d);
     jpeg_destroy_decompress(&d);
-    if (e.warned) {
-        strcpy(why, e.msg);
-        free(px);
-        return NULL;
-    }
     return px;
 }
 
@@ -102,22 +229,34 @@ static int one(const char *path) {
     size_t got = fread(data, 1, (size_t)n, f);
     fclose(f);
     if (got != (size_t)n) { fprintf(stderr, "%s: short read\n", path); free(data); return 1; }
-    char why[JMSG_LENGTH_MAX] = "";
-    int w = 0, h = 0, grey = 0;
+    struct layout lay;
+    lay_out(data, (size_t)n, &lay);
+    struct err e;
+    int damaged = strncmp(base(path), "damaged-", 8) == 0;
+    int w = 0, h = 0, grey = 0, bad = 0;
     size_t bytes = 0;
-    unsigned char *px = decode(data, (unsigned long)n, JCS_EXT_RGBA, &w, &h, &bytes, &grey, why);
-    if (!px) { fprintf(stderr, "%s: libjpeg-turbo: %s\n", path, why); free(data); return 1; }
-    printf("    t.decoded(name: \"%s\", width: %d, height: %d, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: %luui32);\n",
-           base(path), w, h, crc_of(px, bytes));
-    free(px);
-    if (grey) {
-        px = decode(data, (unsigned long)n, JCS_GRAYSCALE, &w, &h, &bytes, &grey, why);
-        if (!px) { fprintf(stderr, "%s: libjpeg-turbo, kept grey: %s\n", path, why); free(data); return 1; }
-        printf("    t.grey(name: \"%s\", format: PixelFormat::R8Unorm, crc: %luui32);\n", base(path), crc_of(px, bytes));
-        free(px);
+    unsigned char *px = decode(data, (unsigned long)n, &lay, JCS_EXT_RGBA, &w, &h, &bytes, &grey, &e);
+    if (damaged) {
+        if (!e.spoke) { fprintf(stderr, "%s: libjpeg-turbo reads it with no warning\n", path); bad = 1; }
+        else if (e.at < 0) { fprintf(stderr, "%s: libjpeg-turbo: %s (%s), whose byte has no rule yet\n", path, e.msg, g_codes[e.code]); bad = 1; }
+        else printf("    t.damaged(name: \"%s\", libjpeg: \"%s\", at: %ld);\n", base(path), g_codes[e.code], e.at);
+    } else if (e.spoke) {
+        fprintf(stderr, "%s: libjpeg-turbo: %s\n", path, e.msg);
+        bad = 1;
+    } else {
+        printf("    t.decoded(name: \"%s\", width: %d, height: %d, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: %luui32);\n",
+               base(path), w, h, crc_of(px, bytes));
+        if (grey) {
+            free(px);
+            px = decode(data, (unsigned long)n, &lay, JCS_GRAYSCALE, &w, &h, &bytes, &grey, &e);
+            if (e.spoke) { fprintf(stderr, "%s: libjpeg-turbo, kept grey: %s\n", path, e.msg); bad = 1; }
+            else printf("    t.grey(name: \"%s\", format: PixelFormat::R8Unorm, crc: %luui32);\n", base(path), crc_of(px, bytes));
+        }
     }
+    free(px);
+    free(lay.starts);
     free(data);
-    return 0;
+    return bad;
 }
 
 int main(int argc, char **argv) {
@@ -125,7 +264,8 @@ int main(int argc, char **argv) {
     printf("// Generated by tools/reference/jpeg.sh from libjpeg-turbo %s, built without SIMD: do not edit. Each fixture as\n",
            getenv("LJT_VERSION") ? getenv("LJT_VERSION") : "(unknown)");
     printf("// libjpeg-turbo decodes it at the browsers' settings (tools/reference/expected-jpeg.c): its size, format and the\n");
-    printf("// CRC-32 of its samples as RGBA, then kept grey where it is one component.\n");
+    printf("// CRC-32 of its samples as RGBA, then kept grey where it is one component; a damaged one, libjpeg-turbo's first\n");
+    printf("// warning or refusal and the byte it names, as expected-jpeg.c finds it.\n");
     printf("import { image::PixelFormat, image::AlphaMode, Table };\n\n");
     printf("export { fillExpectedJpeg };\n\n");
     printf("fn void fillExpectedJpeg(ref Table t) {\n");

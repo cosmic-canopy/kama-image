@@ -37,6 +37,10 @@ type resource Table {
     // grey one kept grey: the CRC-32 of the rows' filter bytes, 0 for none
     DynamicArray<uint32> filterCrcs;
     DynamicArray<uint32> greyFilterCrcs;
+    // a damaged JPEG, the row `damaged` gives it: libjpeg-turbo's first warning or refusal, by its message code, and
+    // the byte expected-jpeg.c finds for it; "" and -1 for any other row
+    DynamicArray<string> libjpegs;
+    DynamicArray<int64> faults;
 
     public ctor make() {
         this.names = DynamicArray.empty();
@@ -66,10 +70,12 @@ type resource Table {
         this.greyCrcs = DynamicArray.empty();
         this.filterCrcs = DynamicArray.empty();
         this.greyFilterCrcs = DynamicArray.empty();
+        this.libjpegs = DynamicArray.empty();
+        this.faults = DynamicArray.empty();
     }
 
     fn void row(string name, bool decodes, isize width, isize height, PixelFormat format, AlphaMode alpha, uint32 crc,
-                ImageErrorKind kind) {
+                ImageErrorKind kind, string libjpeg, int64 fault) {
         this.names.add(item: give name);
         this.decodes.add(item: decodes);
         this.widths.add(item: width);
@@ -97,17 +103,25 @@ type resource Table {
         this.greyCrcs.add(item: 0);
         this.filterCrcs.add(item: 0);
         this.greyFilterCrcs.add(item: 0);
+        this.libjpegs.add(item: give libjpeg);
+        this.faults.add(item: fault);
     }
 
     // A fixture libpng decodes: its size, format, alpha, and the CRC-32 of its samples as `Image.bytes()` gives them.
     public fn void decoded(string name, isize width, isize height, PixelFormat format, AlphaMode alpha, uint32 crc) {
         this.row(name: give name, decodes: true, width: width, height: height, format: format, alpha: alpha, crc: crc,
-                 kind: ImageErrorKind::Unsupported);
+                 kind: ImageErrorKind::Unsupported, libjpeg: "", fault: -1);
     }
     // A fixture libpng refuses, and the kind of error its words name.
     public fn void refused(string name, ImageErrorKind kind) {
         this.row(name: give name, decodes: false, width: 0, height: 0, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque,
-                 crc: 0, kind: kind);
+                 crc: 0, kind: kind, libjpeg: "", fault: -1);
+    }
+    // A damaged JPEG: libjpeg-turbo's first warning or refusal, by its message code, and the byte expected-jpeg.c finds
+    // for it, as decision 9 names it (2026-12-26).
+    public fn void damaged(string name, string libjpeg, int64 at) {
+        this.row(name: give name, decodes: false, width: 0, height: 0, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque,
+                 crc: 0, kind: ImageErrorKind::Unsupported, libjpeg: give libjpeg, fault: at);
     }
     // The last decoded fixture's colour: what libpng keeps of its colour chunks, and the colour space they give. A
     // length of 0 is no chunk, and -1 no value.
@@ -168,6 +182,9 @@ type resource Table {
     public const fn AlphaMode alphaAt(isize at) { return this.alphas[at]; }
     public const fn uint32 crcAt(isize at) { return this.crcs[at]; }
     public const fn ImageErrorKind kindAt(isize at) { return this.kinds[at]; }
+    public const fn bool damagedAt(isize at) { return !this.libjpegs[at].isEmpty(); }
+    public const fn string libjpegAt(isize at) { return copy this.libjpegs[at]; }
+    public const fn int64 faultAt(isize at) { return this.faults[at]; }
     public const fn bool colouredAt(isize at) { return this.coloured[at]; }
     public const fn Primaries primariesAt(isize at) { return this.primaries[at]; }
     public const fn Transfer transferAt(isize at) { return this.transfers[at]; }

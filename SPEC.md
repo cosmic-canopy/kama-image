@@ -339,6 +339,12 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a whole byte of data left at a restart, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_EXTRANEOUS_DATA`, `JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |
   | `Limit` | the image's samples, the components' and, in a file of several scans, their coefficients, past `maxBytes`, before any is allocated |
 
+  A fault inside a scan's coded data is at the first byte of the entropy-coded segment that holds it: the byte after
+  the scan's header, or after the restart marker before it. That covers a Huffman code no table matches, a
+  refinement's coefficient of a size other than 1, and a DC coefficient past int's range. A reader's look-ahead stands
+  past the fault, so the byte it reached says nothing of where the fault is. A scan that needs bits past its marker,
+  and a marker other than the restart marker due, are at that marker's 0xFF. A file that ends first is at its length.
+
 ## WebP's header
 
 `image::webp::readHeader(bytes:) -> Result<WebPHeader, ImageError>` reads a WebP as libwebp's demuxer reads it, which

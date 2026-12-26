@@ -49,7 +49,8 @@ follows it. IMG-4's own three, what the decoder reads, a damaged file and the sh
 started, on 2026-12-25, and are decided (§ Decided, 9). Its steps 1 to 6 are built the same day: the reference
 (`tools/reference/jpeg.sh`), the decode request, and natively a decoder of sequential files of one scan or several and
 of progressive files, of one component or three, chroma subsampled at any whole factor, with restart intervals and
-block smoothing.
+block smoothing. Step 7's byte was decided as it started, on 2026-12-26 (§ Decided, 9), and its first part built: the
+reference reads each file a byte at a time and holds a damaged one to libjpeg-turbo's first warning and its byte.
 
 ## Decided
 
@@ -473,6 +474,16 @@ block smoothing.
        libjpeg-turbo reads with no warning, its first scan's odd coefficients then left for a refinement to find their
        bit at Al set (`decode_mcu_AC_refine`'s "do nothing if already set it"); and for `partial`, the coefficient bits of the scan before the one cut short,
        which `decompress_smooth_data` smooths that scan's rows with (`prev_coef_bits_latch`).
+   - **Decided on 2026-12-26, as step 7 started: the byte a damaged file's refusal names** (the owner: "The segment
+     holding it (Recommended)"; the record is kyoten's rendering.md § Decided, 2026-12-26). A fault inside a scan's
+     coded data, a bad Huffman code among them, is named at the first byte of the entropy-coded segment that holds it,
+     the byte after the scan's header or after the restart marker before it, as the PNG decoder names the IDAT chunk:
+     the unit a reader can resynchronise at. A fault at a marker or at the file's end is named at its own byte: the
+     marker that cuts a scan short, the first byte of junk before a marker, a restart marker out of turn, the file's
+     length. The reference feeds libjpeg-turbo a byte at a time, so it never takes its fast path
+     (`jdhuff.c:783-785`) and warns of every bad code, its read position inside the segment, since its bit reader
+     never reads past a marker (`jdhuff.c:301`). libjpeg-turbo, stb_image, zune-jpeg and wuffs each name a bad code by
+     its kind alone.
 
 ## Where the truth is
 

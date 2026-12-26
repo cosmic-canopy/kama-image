@@ -61,3 +61,15 @@ ycc444-33x29-sequential-scans colour-33x29.ppm    -quality 75 -sample 1x1 -scans
 ycc420-33x29-sequential-each  colour-33x29.ppm    -quality 75 -sample 2x2 -scans tools/reference/scans/sequential-each.txt
 ycc420-33x29-sequential-each-dqt ycc420-33x29-sequential-each.jpg dqt-after-first
 ycc420-33x29-progressive-dqt  ycc420-33x29-progressive.jpg dqt-after-first
+# step 7, damaged files, each named damaged-*, held to libjpeg-turbo's first warning and the byte decision 9 names
+# (2026-12-26): a bad Huffman code in a restart interval, after fill bytes too and in its last byte, in a whole scan
+# and in a progressive file's AC scan, each at its entropy-coded segment's first byte; a file cut in its scan, at its
+# length; a scan cut short by an EOI, at the marker; and a restart marker out of turn, at the marker
+damaged-grey-33x29-restart2B-ones grey-33x29-restart2B.jpg ones@0.3
+damaged-grey-33x29-restart2B-fill-ones grey-33x29-restart2B-fill.jpg ones@0.3
+damaged-grey-33x29-restart2B-ones-end grey-33x29-restart2B.jpg ones-end@0.3
+damaged-ycc420-33x29-ones     ycc420-33x29.jpg    ones@0.0
+damaged-ycc420-33x29-progressive-ones ycc420-33x29-progressive.jpg ones@2.0
+damaged-ycc420-33x29-cut      ycc420-33x29.jpg    cut-scan
+damaged-grey-33x29-q30-eoi    grey-33x29-q30.jpg  eoi-in-scan
+damaged-grey-33x29-restart2B-rst-swap grey-33x29-restart2B.jpg rst-swap

@@ -3,7 +3,9 @@
 // tools/reference/jpeg.sh): its size, format, alpha and the CRC-32 of its samples, and kept grey where it is one
 // component. Natively a request answers at its first poll. On the web every one is refused as `Unsupported` until the
 // browser's decoder is behind it (ROADMAP_DETAIL.md § IMG-4, step 9), so a JPEG map there stays undrawn. A fixture a
-// later step of the decoder reaches is held to a refusal as `Unsupported` until that step lands, so none is skipped.
+// later step of the decoder reaches is held to a refusal as `Unsupported` until that step lands, so none is skipped. A
+// damaged fixture is held to the kind libjpeg-turbo's first warning gives and to the byte decision 9 names
+// (2026-12-26), which expected-jpeg.c finds from where libjpeg-turbo stood when it spoke.
 
 import {
     std::fs::readFile, std::io::IoError,
@@ -124,6 +126,61 @@ fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> fi
     }
 }
 
+// The kind decision 9 gives what libjpeg-turbo's first warning names: a damaged scan's data, or the file ending first.
+// None for a warning no damaged fixture has needed yet, which fails its case until one is decided.
+fn Optional<ImageErrorKind> kindOf(const ref string libjpeg) {
+    if (libjpeg == "JWRN_JPEG_EOF") { return Optional::Some(value: ImageErrorKind::Truncated); }
+    if (libjpeg == "JWRN_HUFF_BAD_CODE" || libjpeg == "JWRN_HIT_MARKER" || libjpeg == "JWRN_MUST_RESYNC") {
+        return Optional::Some(value: ImageErrorKind::Data);
+    }
+    return Optional::None;
+}
+
+// One damaged fixture asked with `options`: refused as the kind libjpeg-turbo's first warning gives, at `fault`, and
+// refused again at a second poll. On the web every JPEG is refused as `Unsupported`, at no byte held.
+fn void damagedOne(ref Run run, const ref string name, const ref DynamicArray<uint8> file, const ref DecodeOptions options,
+                   const ref string how, const ref string libjpeg, int64 fault) {
+    DecodeRequest r = request(bytes: file.view(), options: options);
+    bool pending = false;
+    Result<Image, ImageError> got = firstAnswer(r: ref r, pending: ref pending);
+    string label = "jpeg: ${name}${how}";
+    if (pending) { run.fail(name: label, why: "pending at its first poll, which a request is never natively"); return; }
+    Optional<ImageErrorKind> kind = kindOf(libjpeg: libjpeg);
+    ImageErrorKind want = match (kind) {
+        case Some(value: k): k;
+        case None: {
+            run.fail(name: label, why: "libjpeg-turbo's ${libjpeg} gives no kind yet");
+            return;
+        }
+    };
+    bool web = onWeb();
+    if (web) { want = ImageErrorKind::Unsupported; }
+    string wantName = want.name();
+    match (give got) {
+        case Ok(value: img): { run.fail(name: label, why: "decoded, where libjpeg-turbo warns (${libjpeg})"); }
+        case Err(error: e): {
+            string msg = e.message();
+            int64 at = e.at();
+            if (e.kind() != want) { run.fail(name: label, why: "refused (${msg}), not as ${wantName}"); }
+            else if (!web && at != fault) {
+                run.fail(name: label, why: "refused at byte ${at} (${msg}), where libjpeg-turbo's ${libjpeg} is at ${fault}");
+            }
+            else { run.pass(); }
+        }
+    };
+    DecodeStatus again = r.poll();
+    ImageErrorKind second = match (give again) {
+        case Failed(error: e): e.kind();
+        case Ready(image: img): ImageErrorKind::Samples;
+        case Pending: ImageErrorKind::Samples;
+    };
+    if (second == want) { run.pass(); }
+    else {
+        string got2 = second.name();
+        run.fail(name: "${label}, polled again", why: "${got2}, where a second poll is ${wantName}");
+    }
+}
+
 fn void jpegDecodeCases(ref Run run) {
     Table t = Table.make();
     fillExpectedJpeg(t: ref t);
@@ -131,12 +188,21 @@ fn void jpegDecodeCases(ref Run run) {
     DecodeOptions grey = DecodeOptions.defaults();
     grey.keepGrey = true;
     isize reachedCount = 0;
+    isize damagedCount = 0;
     for (isize i = 0; i < t.count(); i = i + 1) {
         string name = t.nameAt(at: i);
         string path = "fixtures/jpeg/${name}";
         Result<DynamicArray<uint8>, IoError> read = readFile(path: path);
         if (read.isErr()) { run.fail(name: "jpeg: ${name}", why: "cannot read ${path}"); continue; }
         DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        if (t.damagedAt(at: i)) {
+            string libjpeg = t.libjpegAt(at: i);
+            int64 fault = t.faultAt(at: i);
+            damagedOne(run: ref run, name: name, file: file, options: plain, how: "", libjpeg: libjpeg, fault: fault);
+            damagedOne(run: ref run, name: name, file: file, options: grey, how: ", keepGrey", libjpeg: libjpeg, fault: fault);
+            damagedCount = damagedCount + 1;
+            continue;
+        }
         if (reached(name: name)) { reachedCount = reachedCount + 1; }
         isize w = t.widthAt(at: i);
         isize h = t.heightAt(at: i);
@@ -170,4 +236,7 @@ fn void jpegDecodeCases(ref Run run) {
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
     if (reachedCount == 47) { run.pass(); }
     else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 47 named are fixtures"); }
+    // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
+    if (damagedCount == 8) { run.pass(); }
+    else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 8 jpeg-fixtures.txt lists"); }
 }
