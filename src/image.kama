@@ -187,7 +187,8 @@ type resource Image implements BytesViewable<ConstView<uint8>>, Samples8, Sample
     public const fn Optional<Cicp> cicp() { return this.cicpCodes; }
     public const fn Optional<MasteringDisplay> masteringDisplay() { return this.mastering; }
     public const fn Optional<ContentLight> contentLight() { return this.light; }
-    // Whether rows are missing: a file decoded with `partial` that ended before its image did. The missing pixels are 0.
+    // Whether any of the picture is missing: a file decoded with `partial` that ended before its image did. A PNG's
+    // missing pixels are 0. A JPEG's are mid-grey, or as coarse as the scans it holds give them.
     public const fn bool isPartial() { return this.partialRows; }
 
     // What a decoder found, or an encoder is to write, besides the samples. Nothing here changes the samples.

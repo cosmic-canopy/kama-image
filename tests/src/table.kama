@@ -41,6 +41,9 @@ type resource Table {
     // the byte expected-jpeg.c finds for it; "" and -1 for any other row
     DynamicArray<string> libjpegs;
     DynamicArray<int64> faults;
+    // a sound JPEG's cuts, the row `cut` gives them: the first length held, or -1, and the digest of every cut's answer
+    DynamicArray<isize> cutFroms;
+    DynamicArray<uint32> cutCrcs;
 
     public ctor make() {
         this.names = DynamicArray.empty();
@@ -72,6 +75,8 @@ type resource Table {
         this.greyFilterCrcs = DynamicArray.empty();
         this.libjpegs = DynamicArray.empty();
         this.faults = DynamicArray.empty();
+        this.cutFroms = DynamicArray.empty();
+        this.cutCrcs = DynamicArray.empty();
     }
 
     fn void row(string name, bool decodes, isize width, isize height, PixelFormat format, AlphaMode alpha, uint32 crc,
@@ -105,6 +110,8 @@ type resource Table {
         this.greyFilterCrcs.add(item: 0);
         this.libjpegs.add(item: give libjpeg);
         this.faults.add(item: fault);
+        this.cutFroms.add(item: -1);
+        this.cutCrcs.add(item: 0);
     }
 
     // A fixture libpng decodes: its size, format, alpha, and the CRC-32 of its samples as `Image.bytes()` gives them.
@@ -155,6 +162,16 @@ type resource Table {
         this.greyCrcs[i] = crc;
     }
 
+    // The last decoded fixture, a JPEG, cut at every length from `from`, its first scan's first data byte, to one byte
+    // short of the file: the CRC-32 of the cuts in order, five bytes each, libjpeg-turbo's picture's CRC-32, highest
+    // byte first, then 1 where any of the picture is missing, else 0.
+    public fn void cut(string name, isize from, uint32 crc) {
+        isize i = this.names.length() - 1;
+        if (i < 0 || this.names[i] != name) { return; }
+        this.cutFroms[i] = from;
+        this.cutCrcs[i] = crc;
+    }
+
     // The last decoded fixture's rows, as libpng's writer filters them: the CRC-32 of their filter bytes.
     public fn void filters(string name, uint32 crc) {
         isize i = this.names.length() - 1;
@@ -185,6 +202,8 @@ type resource Table {
     public const fn bool damagedAt(isize at) { return !this.libjpegs[at].isEmpty(); }
     public const fn string libjpegAt(isize at) { return copy this.libjpegs[at]; }
     public const fn int64 faultAt(isize at) { return this.faults[at]; }
+    public const fn isize cutFromAt(isize at) { return this.cutFroms[at]; }
+    public const fn uint32 cutCrcAt(isize at) { return this.cutCrcs[at]; }
     public const fn bool colouredAt(isize at) { return this.coloured[at]; }
     public const fn Primaries primariesAt(isize at) { return this.primaries[at]; }
     public const fn Transfer transferAt(isize at) { return this.transfers[at]; }

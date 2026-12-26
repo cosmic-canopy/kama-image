@@ -56,7 +56,8 @@ data and a sequential scan's Ss, Se, Ah and Al are read past, as libjpeg-turbo r
 refusals to libjpeg-turbo, each at its byte: an Adobe transform past 1, read once at the first scan; a bogus
 progression; and a Huffman table a scan needs and the file does not define. Its last two items are held on scans
 derive-jpeg writes whole, as cjpeg never writes them: an end-of-band run past a restart marker, and a band's first AC
-scan sent twice.
+scan sent twice. Step 7c was decided and built the same day (§ Decided, 9): with `partial`, every cut of every sound
+fixture gives libjpeg-turbo's picture and says whether any of it is missing.
 
 ## Decided
 
@@ -509,6 +510,17 @@ scan sent twice.
        above for step 7 to settle. Junk between two of a file's segments is still refused at its first byte, and the
        rest of what this decision refuses still is. A bogus progression, for one, is real damage: mozjpeg #211's files
        make "DC ... look glitchy".
+   - **Decided on 2026-12-26, as step 7c started: a cut between two scans, and what `isPartial()` says** (the owner:
+     "Scans before the cut (Recommended)" and "True if anything is missing (Recommended)"; the record is kyoten's
+     rendering.md § Decided, 2026-12-26).
+     - **With `partial`, a file that ends inside a segment between two scans gives the picture of the scans before it,**
+       the unfinished segment not read, held to libjpeg-turbo on the file ended at that segment's 0xFF. libjpeg-turbo's
+       stock sources put a fake EOI at the file's end and its marker reader takes those bytes as the segment's own, so
+       it usually refuses the file; Chromium, Firefox, wuffs and zune-jpeg give the scans they have. A file that ends
+       before its first scan's header is whole is refused, as a PNG that ends before any image data.
+     - **`Image.isPartial()` is true where any of the picture is missing:** a scan cut short, a component never sent,
+       or a progressive file's coefficients not all known in full. It is false where the end marker alone is lost, as
+       a PNG's is where `IEND` alone is.
 
 ## Where the truth is
 

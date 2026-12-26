@@ -5,10 +5,11 @@
 // browser's decoder is behind it (ROADMAP_DETAIL.md § IMG-4, step 9), so a JPEG map there stays undrawn. A fixture a
 // later step of the decoder reaches is held to a refusal as `Unsupported` until that step lands, so none is skipped. A
 // damaged fixture is held to the kind libjpeg-turbo's first warning gives and to the byte decision 9 names
-// (2026-12-26), which expected-jpeg.c finds from where libjpeg-turbo stood when it spoke.
+// (2026-12-26), which expected-jpeg.c finds from where libjpeg-turbo stood when it spoke. Each sound fixture is cut at
+// every length too, held with `partial` to libjpeg-turbo's picture of what is left, and refused without it.
 
 import {
-    std::fs::readFile, std::io::IoError,
+    core::println, std::fs::readFile, std::io::IoError,
     std::collections::DynamicArray,
     std::digest::crc32::crc32,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::DecodeOptions,
@@ -17,7 +18,7 @@ import {
     Run, Table, fillExpectedJpeg, formatName, alphaName,
 };
 
-export { jpegDecodeCases };
+export { jpegDecodeCases, printCuts };
 
 @compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
 @compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }
@@ -71,7 +72,9 @@ fn bool reached(const ref string name) {
            // refinement after it finding the first's odd coefficients' bit set
            || name == "ycc444-33x29-first-ac-restart3B.jpg" || name == "ycc444-33x29-first-ac-restart3B-eob-past.jpg"
            || name == "ycc444-33x29-first-ac-again.jpg" || name == "ycc444-33x29-first-ac-restart3B-again.jpg"
-           || name == "ycc444-33x29-first-ac-twice-refined.jpg";
+           || name == "ycc444-33x29-first-ac-twice-refined.jpg"
+           // step 7c, two whose cuts hold what the others' do not
+           || name == "grey-33x29-late-bands.jpg" || name == "ycc444-33x29-first-ac-unused-code.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -101,6 +104,7 @@ fn string sameAs(const ref Image img, isize width, isize height, PixelFormat for
         string got = alphaName(a: img.alpha());
         return "alpha ${got}, libjpeg-turbo Opaque";
     }
+    if (img.isPartial()) { return "partial, where the file is whole"; }
     uint32 sum = 0;
     borrow img.bytes() as b { sum = crc32(bytes: b); }
     if (sum != crc) { return "samples' CRC-32 ${sum}, libjpeg-turbo ${crc}"; }
@@ -205,12 +209,173 @@ fn void damagedOne(ref Run run, const ref string name, const ref DynamicArray<ui
     }
 }
 
+// The CRC-32 of the image's samples as `Image.bytes()` gives them.
+fn uint32 samplesCrc(const ref Image img) {
+    uint32 sum = 0;
+    borrow img.bytes() as b { sum = crc32(bytes: b); }
+    return sum;
+}
+
+// The first `length` bytes of `file`, asked with `options`: a request's first answer.
+fn Result<Image, ImageError> askCut(const ref DynamicArray<uint8> file, isize length, const ref DecodeOptions options) {
+    DecodeRequest r = request(bytes: file.slice(from: 0, count: length), options: options);
+    bool pending = false;
+    return firstAnswer(r: ref r, pending: ref pending);
+}
+
+// A sound fixture's every cut (AGENTS.image.md § Decided, 9). With `partial`, from its first scan's first data byte,
+// `from`, to one byte short of the file: libjpeg-turbo's picture and whether any of it is missing, held by the
+// reference's digest of them all, `crc`. Without it, each refused as `Truncated` at its length. And before `from`,
+// where no image data has begun, refused alike with it and without. On the web every cut is refused as `Unsupported`.
+fn void cutsOf(ref Run run, const ref string name, const ref DynamicArray<uint8> file, isize from, uint32 crc,
+               const ref DecodeOptions plain, const ref DecodeOptions partial) {
+    bool web = onWeb();
+    isize n = file.length();
+    DynamicArray<uint8> all = DynamicArray.empty();
+    string lost = "";
+    string strict = "";
+    string early = "";
+    for (isize length = 0; length < n; length = length + 1) {
+        Result<Image, ImageError> p = askCut(file: file, length: length, options: partial);
+        Result<Image, ImageError> s = askCut(file: file, length: length, options: plain);
+        string pm = match (p) { case Ok(value: _): "decoded"; case Err(error: e): e.message(); };
+        string sm = match (s) { case Ok(value: _): "decoded"; case Err(error: e): e.message(); };
+        if (web) {
+            if (lost.isEmpty() && pm != "unsupported") { lost = "cut to ${length} bytes: ${pm}, where the web refuses it as unsupported"; }
+            if (strict.isEmpty() && sm != "unsupported") { strict = "cut to ${length} bytes: ${sm}, where the web refuses it as unsupported"; }
+            continue;
+        }
+        if (length < from) {
+            if (early.isEmpty() && (pm == "decoded" || pm != sm)) { early = "cut to ${length} bytes: ${pm} with partial, ${sm} without"; }
+            continue;
+        }
+        if (strict.isEmpty() && sm != "truncated at byte ${length}") { strict = "cut to ${length} bytes: ${sm}"; }
+        uint32 sum = 0;
+        uint8 part = 0;
+        match (give p) {
+            case Ok(value: img): {
+                sum = samplesCrc(img: img);
+                part = img.isPartial() ? 1 : 0;
+            }
+            case Err(error: e): { if (lost.isEmpty()) { lost = "cut to ${length} bytes: refused (${pm}), where libjpeg-turbo gives a picture"; } }
+        };
+        all.add(item: truncate<uint8>(sum >> 24)); all.add(item: truncate<uint8>(sum >> 16));
+        all.add(item: truncate<uint8>(sum >> 8)); all.add(item: truncate<uint8>(sum)); all.add(item: part);
+    }
+    if (!web && lost.isEmpty()) {
+        uint32 got = crc32(bytes: all.view());
+        if (got != crc) { lost = "the cuts' digest ${got}, libjpeg-turbo's ${crc}: compare `imagetests --cuts ${name}` with `expected-jpeg --cuts`"; }
+    }
+    if (lost.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, every cut, partial", why: lost); }
+    if (strict.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, every cut, not partial", why: strict); }
+    if (early.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, cut before its image data", why: early); }
+}
+
+// `imagetests --cuts <file.jpg>`: a sound fixture's every cut with `partial`, a line each as `expected-jpeg --cuts`
+// prints libjpeg-turbo's, its length, the picture's CRC-32 and whether any is missing, to compare where a digest differs.
+fn void printCuts(const ref string name) {
+    Table t = Table.make();
+    fillExpectedJpeg(t: ref t);
+    DecodeOptions partial = DecodeOptions.defaults();
+    partial.partial = true;
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string held = t.nameAt(at: i);
+        isize from = t.cutFromAt(at: i);
+        if (held != name || from < 0) { continue; }
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg/${name}");
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        for (isize length = from; length < file.length(); length = length + 1) {
+            Result<Image, ImageError> r = askCut(file: file, length: length, options: partial);
+            match (give r) {
+                case Ok(value: img): {
+                    uint32 sum = samplesCrc(img: img);
+                    int32 part = img.isPartial() ? 1 : 0;
+                    println(s: "${length} ${sum} ${part}");
+                }
+                case Err(error: e): { string msg = e.message(); println(s: "${length} refused: ${msg}"); }
+            };
+        }
+    }
+}
+
+// The damaged fixture that is only cut, with `partial`: its picture, some of it missing, which `cutsOf` holds on the
+// fixture it was cut from.
+fn void cutOne(ref Run run, const ref string name, const ref DynamicArray<uint8> file, const ref DecodeOptions partial) {
+    Result<Image, ImageError> r = askCut(file: file, length: file.length(), options: partial);
+    string why = match (r) {
+        case Ok(value: img): img.isPartial() ? "" : "its picture, and not partial";
+        case Err(error: e): e.message();
+    };
+    if (onWeb() && why == "unsupported") { why = ""; }
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, partial", why: why); }
+}
+
+// The first `size` bytes of `insert`, its highest first, put where fixture `name`'s first scan ends, at the 0xFF of the
+// marker after its data: refused as `kind`, `past` bytes after that 0xFF, with `partial` as without it.
+fn void afterScan(ref Run run, const ref string name, const ref string what, uint64 insert, isize size, ImageErrorKind kind,
+                  int64 past) {
+    Table t = Table.make();
+    fillExpectedJpeg(t: ref t);
+    isize end = -1;
+    DynamicArray<uint8> file = DynamicArray.empty();
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string held = t.nameAt(at: i);
+        if (held != name || t.cutFromAt(at: i) < 0) { continue; }
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg/${name}");
+        DynamicArray<uint8> whole = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
+        for (isize k = t.cutFromAt(at: i); end < 0 && k + 1 < whole.length(); k = k + 1) {
+            if (whole[k] == 0xFF && whole[k + 1] != 0x00 && (whole[k + 1] & 0xF8) != 0xD0) { end = k; }
+        }
+        if (end < 0) { continue; }
+        file.addAll(items: whole.slice(from: 0, count: end));
+        for (isize k = size - 1; k >= 0; k = k - 1) { file.add(item: truncate<uint8>(insert >> cast<uint64>(8 * k))); }
+        file.addAll(items: whole.slice(from: end, count: whole.length() - end));
+    }
+    int64 wanted = cast<int64>(end) + past;
+    string kindName = kind.name();
+    for (isize pass = 0; pass < 2; pass = pass + 1) {
+        DecodeOptions options = DecodeOptions.defaults();
+        options.partial = pass == 1;
+        string label = pass == 1 ? "jpeg: ${name}, ${what} after its first scan, partial" : "jpeg: ${name}, ${what} after its first scan";
+        Result<Image, ImageError> r = askCut(file: file, length: file.length(), options: options);
+        string why = match (r) {
+            case Ok(value: _): "decoded, where it is refused";
+            case Err(error: e): {
+                string msg = e.message();
+                bool held = onWeb() ? e.kind() == ImageErrorKind::Unsupported : (e.kind() == kind && e.at() == wanted);
+                := held ? "" : "refused (${msg}), not as ${kindName} at byte ${wanted}";
+            }
+        };
+        if (end < 0) { why = "no scan's end found"; }
+        if (why.isEmpty()) { run.pass(); } else { run.fail(name: label, why: why); }
+    }
+}
+
+// What may not follow a scan (jdmarker.c's read_markers, jdinput.c's consume_markers), each refused by libjpeg-turbo or
+// warned of there: JERR_SOI_DUPLICATE, JERR_SOF_DUPLICATE, JERR_SOF_UNSUPPORTED, JERR_UNKNOWN_MARKER, JERR_BAD_LENGTH,
+// JWRN_EXTRANEOUS_DATA, and in a file whose frame's components are all in its first scan, JERR_EOI_EXPECTED. No fault
+// of a whole segment is taken for the file's end, which `partial` alone reads past.
+fn void afterScanCases(ref Run run) {
+    string several = "ycc420-33x29-sequential-each.jpg";
+    afterScan(run: ref run, name: several, what: "a second SOI", insert: 0xFFD8, size: 2, kind: ImageErrorKind::ChunkOrder, past: 0);
+    afterScan(run: ref run, name: several, what: "a second frame header", insert: 0xFFC0, size: 2, kind: ImageErrorKind::ChunkOrder, past: 0);
+    afterScan(run: ref run, name: several, what: "JPG, the reserved SOF8,", insert: 0xFFC8, size: 2, kind: ImageErrorKind::Unsupported, past: 0);
+    afterScan(run: ref run, name: several, what: "a reserved marker", insert: 0xFF02, size: 2, kind: ImageErrorKind::Unsupported, past: 0);
+    afterScan(run: ref run, name: several, what: "a table of length 1", insert: 0xFFDB0001, size: 4, kind: ImageErrorKind::Header, past: 2);
+    afterScan(run: ref run, name: several, what: "a byte past a comment", insert: 0xFFFE000241, size: 5, kind: ImageErrorKind::ChunkType, past: 4);
+    afterScan(run: ref run, name: "grey-17x13.jpg", what: "a second scan", insert: 0xFFDA, size: 2, kind: ImageErrorKind::ChunkOrder, past: 0);
+}
+
 fn void jpegDecodeCases(ref Run run) {
+    afterScanCases(run: ref run);
     Table t = Table.make();
     fillExpectedJpeg(t: ref t);
     DecodeOptions plain = DecodeOptions.defaults();
     DecodeOptions grey = DecodeOptions.defaults();
     grey.keepGrey = true;
+    DecodeOptions partial = DecodeOptions.defaults();
+    partial.partial = true;
+    isize cutCount = 0;
     isize reachedCount = 0;
     isize damagedCount = 0;
     for (isize i = 0; i < t.count(); i = i + 1) {
@@ -224,6 +389,16 @@ fn void jpegDecodeCases(ref Run run) {
             int64 fault = t.faultAt(at: i);
             damagedOne(run: ref run, name: name, file: file, options: plain, how: "", libjpeg: libjpeg, fault: fault);
             damagedOne(run: ref run, name: name, file: file, options: grey, how: ", keepGrey", libjpeg: libjpeg, fault: fault);
+            // with partial, only the file's end is read past: any other fault is refused as without it, in the whole file
+            // and in one that ends early too, its last byte cut
+            if (libjpeg == "JWRN_JPEG_EOF") { cutOne(run: ref run, name: name, file: file, partial: partial); }
+            else {
+                damagedOne(run: ref run, name: name, file: file, options: partial, how: ", partial", libjpeg: libjpeg, fault: fault);
+                DynamicArray<uint8> shorter = DynamicArray.empty();
+                shorter.addAll(items: file.slice(from: 0, count: file.length() - 1));
+                damagedOne(run: ref run, name: name, file: shorter, options: partial, how: ", partial, a byte short", libjpeg: libjpeg,
+                           fault: fault);
+            }
             damagedCount = damagedCount + 1;
             continue;
         }
@@ -236,6 +411,13 @@ fn void jpegDecodeCases(ref Run run) {
         bool kept = t.greyedAt(at: i);
         one(run: ref run, name: name, file: file, options: grey, how: ", keepGrey", width: w, height: h,
             format: kept ? t.greyFormatAt(at: i) : t.formatAt(at: i), crc: kept ? t.greyCrcAt(at: i) : t.crcAt(at: i));
+        // with partial, a whole file as without it, then every cut of it
+        one(run: ref run, name: name, file: file, options: partial, how: ", partial", width: w, height: h, format: t.formatAt(at: i),
+            crc: t.crcAt(at: i));
+        if (t.cutFromAt(at: i) >= 0) {
+            cutsOf(run: ref run, name: name, file: file, from: t.cutFromAt(at: i), crc: t.cutCrcAt(at: i), plain: plain, partial: partial);
+            cutCount = cutCount + 1;
+        }
     }
     // a limit below what the decode holds refuses it as `Limit` (decision 2): here the image's own samples, without the
     // component's it decodes them from
@@ -258,8 +440,11 @@ fn void jpegDecodeCases(ref Run run) {
         run.fail(name: "jpeg: grey-17x13.jpg, a limit of its samples alone", why: "${got}, where it is refused as ${want}");
     }
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 70) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 70 named are fixtures"); }
+    if (reachedCount == 72) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 72 named are fixtures"); }
+    // and each has its cuts held
+    if (cutCount == 72) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures whose cuts are held", why: "${cutCount} of the 72 the decoder reaches"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
     if (damagedCount == 19) { run.pass(); }
     else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 19 jpeg-fixtures.txt lists"); }

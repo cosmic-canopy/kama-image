@@ -1,0 +1,8 @@
+# one component, AC 9 sent before AC 1 to 8, so in a cut of the scan that first sends those, block smoothing past the
+# cut finds one of the first nine sent and leaves the DC coefficient as it is; and AC 10 to 63 last of all, so a cut
+# before them leaves only those unsent
+0: 0 0 0 0;
+0: 9 9 0 0;
+0: 1 8 0 1;
+0: 1 8 1 0;
+0: 10 63 0 0;

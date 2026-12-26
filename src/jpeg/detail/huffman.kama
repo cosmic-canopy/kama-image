@@ -210,9 +210,10 @@ type resource BitReader {
     public const fn bool atFileEnd() { return this.fileEnded; }
     // A bit was needed past the scan's end, and read as 0 (JWRN_HIT_MARKER).
     public const fn bool overran() { return this.ran; }
-    // No code of 16 bits or fewer matched (JWRN_HUFF_BAD_CODE).
+    // No code of 16 bits or fewer matched (JWRN_HUFF_BAD_CODE), in the bits the scan holds: one read from the zeros
+    // past its end is no fault of the file's.
     public const fn bool bad() { return this.badCode; }
-    public fn void markBad() { this.badCode = true; }
+    public fn void markBad() { if (!this.ran) { this.badCode = true; } }
 
     fn void fill(ConstView<uint8> bytes) {
         isize n = bytes.length();

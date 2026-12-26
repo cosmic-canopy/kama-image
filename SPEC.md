@@ -21,7 +21,7 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **JPEG decoding, begun** (IMG-4, 2026-12-25, kama 0.9.1232): a decode request, the one shape of a decode on every
   leg, and natively a decoder of sequential files of one scan or several and of progressive files, of one component or
   three, chroma subsampled at any whole factor, with restart intervals and block smoothing, libjpeg-turbo 3.2.2's
-  samples byte for byte.
+  samples byte for byte, those of a file that ends early too with `partial`.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -144,10 +144,12 @@ made, and its first poll answers.
 ## Decode options
 
 `DecodeOptions.defaults()` holds `keepGrey` and `partial` (both false) and `limits`, a `DecodeLimits`. With `partial`, a file
-that ends early, after its image data begins, gives the rows decoded before the cut, for a viewer: a cut image data
+that ends early, after its image data begins, gives what it holds of the image, for a viewer, and `Image.isPartial()`
+says whether any of the picture is missing. For a PNG that is the rows decoded before the cut: a cut image data
 chunk's bytes are kept unchecked, the stream's end and Adler-32 are not looked for, every whole row is reconstructed
-(pass by pass for Adam7), the rest of the image is 0, and `Image.isPartial()` says rows are missing. A cut before any
-image data, and image data that is corrupt or short in a whole file, are still refused. With `keepGrey`, a grey image decodes to
+(pass by pass for Adam7), and the rest of the image is 0. For a JPEG it is libjpeg-turbo's picture of the cut file
+(§ JPEG decoding). A cut before any image data, and image data that is corrupt or short in a whole file, are still
+refused. With `keepGrey`, a grey image decodes to
 one channel (`R8Unorm`, `R16Unorm`), and grey with alpha, its own or a `tRNS` key's, to two (`Rg8Unorm`, `Rg16Unorm`), for
 height maps and masks; any other image decodes as without it. A caller raises or lowers each limit:
 
@@ -332,12 +334,28 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   fixed point. It decodes to `Rgba8Unorm` with an opaque
   alpha, grey in each colour channel, or a grey file with `keepGrey` to `R8Unorm`; alpha `Opaque`, and the colour space
   `colorSpace()` of its header.
+- **Cut short, with `partial`:** a file that ends after its first scan's header gives the picture libjpeg-turbo gives
+  it, byte for byte, as its sources put an EOI at the file's end:
+  - The MCU the bits run out in is read to its end from zeros, and every MCU of that scan after it is left as it was:
+    in a file of one scan, blocks of 0, which are mid-grey, and in a file of several, what the scans before left. A
+    component no scan sent is 128 throughout.
+  - A file that ends before a restart marker begins the next interval from zeros, as `process_restart` does before a
+    marker it leaves unread.
+  - A progressive file is block-smoothed below the last MCU row the cut scan reached by the precision each component's
+    coefficients had before its own last scan (`prev_coef_bits_latch`), and in the file's first scan by none known.
+  - A file that ends inside a segment between two scans, or before the next marker, gives the picture of the scans
+    before it. The unfinished segment is not read, where libjpeg-turbo takes its own EOI's bytes for the segment's and
+    usually refuses the file. The picture is libjpeg-turbo's of the file ended at that segment's 0xFF.
+
+  `isPartial()` is then true where a scan ran out of bits, a component was never sent, or a progressive file's
+  coefficients are not all known in full, and false where only what follows the last scan's data is lost. A file that
+  ends before its first scan's header is whole, and every fault but the file's end, is refused as without `partial`.
 - **Refused:** what its header read refuses, then, each at its byte and naming no chunk:
 
   | kind | when |
   |---|---|
   | `Unsupported` | arithmetic coding, a lossless file, 12 bits, four components, a sampling factor that is no whole multiple of a component's, a marker read_markers does not know |
-  | `Truncated` | the file ends in a segment, a scan, before a restart marker or before EOI |
+  | `Truncated` | the file ends in a segment, a scan, before a restart marker or before EOI, unless `partial` reads it |
   | `ChunkType` | a byte that is no marker's where a marker starts |
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan of a sequential file whose first scan holds every component (`JERR_EOI_EXPECTED`) |
   | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a Huffman table a scan needs and the file does not define, a DC refinement needing none (`JERR_NO_HUFF_TABLE`) |
@@ -484,7 +502,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
   | kind | when |
   |---|---|
   | `Unsupported` | premultiplied alpha, or float samples (`Rgba16Float`, `Rgba32Float`): `convert(to:)` gives a unorm format |
-  | `Truncated` | an image with rows missing, `isPartial()` |
+  | `Truncated` | an image with any of its picture missing, `isPartial()` |
   | `Header` | a width or height past 2³¹ − 1 |
   | `Metadata`, in `cICP` | a cICP whose matrix is not 0 |
   | `Metadata`, in `iCCP` | a profile libpng would not keep on the colour type written (an RGB profile for colour, a grey one for grey), or a name that is not 1 to 79 printable Latin-1 characters with no leading, trailing or double space |
@@ -533,12 +551,20 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
-- **JPEG decoding** (`tests/src/jpegdecode.kama`): each of the 47 fixtures of `tests/fixtures/jpeg/`, which
+- **JPEG decoding** (`tests/src/jpegdecode.kama`), on the 91 fixtures of `tests/fixtures/jpeg/`, which
   `tools/reference/jpeg.sh` writes with libjpeg-turbo 3.2.2's `cjpeg` from images `craft-jpeg.mjs` draws, or derives
-  from another by editing its markers (`derive-jpeg.mjs`), the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their CRC-32) as
-  `expected-jpeg.c` decodes it, and with `keepGrey` to its grey samples where it is one component; each answered at its
-  first poll natively and `Taken` at the next; a fixture of a kind the decoder does not reach yet refused as
-  `Unsupported`, and on the web every one; a limit below the image's own samples refused as `Limit`.
+  from another by editing its markers and scans (`derive-jpeg.mjs`), each answered at its first poll natively, and on
+  the web every one refused as `Unsupported`:
+  - 72 sound ones, the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their
+    CRC-32) as `expected-jpeg.c` decodes them, with `keepGrey` to its grey samples where it is one component, with
+    `partial` the same and not partial, and `Taken` at the next poll;
+  - every cut of each, from its first scan's first data byte: with `partial`, libjpeg-turbo's picture and whether any
+    of it is missing, one digest a fixture (`imagetests --cuts <file>` and `expected-jpeg --cuts` print each cut's), and
+    without it `Truncated` at the cut; and every cut before that byte refused alike with `partial` and without;
+  - 19 damaged ones, refused as the kind libjpeg-turbo's first warning gives and at the byte its edit put the fault,
+    with `keepGrey`, with `partial` and with `partial` a byte short; the one that is only cut gives its picture there;
+  - what may not follow a scan, seven cases, each refused at its byte with `partial` and without;
+  - a limit below the image's own samples refused as `Limit`.
 - **WebP's header read** (`tests/src/webp.kama`, on WebPs built chunk by chunk): each fact, the ICC profile, an
   animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
   four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files

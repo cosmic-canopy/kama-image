@@ -126,3 +126,8 @@ ycc444-33x29-first-ac-restart3B-eob-past ycc444-33x29-first-ac-restart3B.jpg eob
 ycc444-33x29-first-ac-again   ycc444-33x29-first-ac.jpg ac-again@1:1
 ycc444-33x29-first-ac-restart3B-again ycc444-33x29-first-ac-restart3B.jpg ac-again@1:-3
 ycc444-33x29-first-ac-twice-refined ycc444-33x29-first-ac.jpg twice-refined@1
+# step 7c, two whose cuts hold what no file above's do (every fixture's cuts are held): a script that sends AC 9
+# before AC 1 to 8, and AC 10 to 63 last; and a refinement whose table's all-0 code is a symbol no refinement may hold,
+# read only from the zeros past a cut
+grey-33x29-late-bands         grey-33x29.pgm      -quality 75 -scans tools/reference/scans/late-1.txt
+ycc444-33x29-first-ac-unused-code ycc444-33x29-first-ac.jpg unused-code@1

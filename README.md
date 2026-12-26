@@ -68,7 +68,7 @@ Each format is a module of its own, so a program carries only the formats it imp
 
 - **Decoding:** every colour type and bit depth, palettes and `tRNS`, Adam7 interlacing, and an animated PNG's
   default image. Expanded to RGBA at the file's own depth, or kept grey with `DecodeOptions.keepGrey`, for height maps
-  and masks. `DecodeOptions.partial` gives the rows of a file that ends early, for a viewer.
+  and masks. `DecodeOptions.partial` gives what a file that ends early holds of its image, for a viewer.
 - **Its header alone:** `readHeader` gives a PNG's size, depth, colour type, palette, alpha and colour space as the
   decode gives them, its pixels' dimensions (`pHYs`) and its frames and plays (`acTL`), reading to its first `IDAT` with
   no pixel decoded, and refuses a file as the decode does up to there.

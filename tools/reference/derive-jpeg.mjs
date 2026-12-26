@@ -45,6 +45,10 @@
 //                1 and refined to Al 0, each block in turn 1, 0 and its bit 1; 1, 0 and 0; 3, 1 and 0; and 0, 0 and a
 //                new 1. The first's odd coefficients stay where the second's are 0, so the refinement finds their bit
 //                at Al set and leaves them (decode_mcu_AC_refine's "do nothing if already set it")
+//   unused-code@S  scan S, a band of one coefficient, written again as two scans: each block in turn 2 and 0, sent at
+//                Al 1, then refined to Al 0, each 0 a new 1. The refinement's table gives its first code, all 0 bits,
+//                to a symbol of size 2 no block uses, which a refinement may not hold (JWRN_HUFF_BAD_CODE): the file
+//                is sound, and one cut in that scan reads the symbol from the zeros libjpeg-turbo puts past the cut
 //
 // The damage edits, for step 7's refusals (AGENTS.image.md § Decided, 9, 2026-12-26), each printing on stdout where it
 // put the fault, `damage <file> <libjpeg-turbo's first warning> <byte>`, for check-damage.mjs to hold
@@ -263,8 +267,8 @@ function wholeAcScan(f, scan) {
 // symbol), an end-of-band run `{ eob: n }` or a refinement's correction bit `{ bit: b }`, coded with a table of the
 // symbols they use, the first 1 bit long, the next 2 and so on, none all 1 bits (C.2); its DHT for AC slot 3 and the
 // data, each 0xFF stuffed with 0x00 (B.1.1.5), each interval padded with 1 bits and ended by its restart marker but the
-// last (F.1.2.3).
-function writeAcScan(intervals) {
+// last (F.1.2.3). `unused` symbols, which no event uses, take the table's first codes.
+function writeAcScan(intervals, unused = []) {
     const size = (v) => { let n = 0, m = Math.abs(v); while (m) { n++; m >>= 1; } return n; };
     const coded = intervals.map((events) => events.map((e) => {
         if (e.bit !== undefined) return { symbol: null, extra: e.bit & 1, bits: 1 };
@@ -277,7 +281,7 @@ function writeAcScan(intervals) {
         if (!(run >= 0 && run < 16 && s >= 1 && s <= 10)) throw new Error(`derive-jpeg: no coefficient [${e}]`);
         return { symbol: (run << 4) | s, extra: value > 0 ? value : value + (1 << s) - 1, bits: s };
     }));
-    const symbols = [...new Set(coded.flat().filter((c) => c.symbol !== null).map((c) => c.symbol))];
+    const symbols = [...new Set([...unused, ...coded.flat().filter((c) => c.symbol !== null).map((c) => c.symbol)])];
     if (symbols.length > 16) throw new Error('derive-jpeg: more symbols than a table of lengths 1 to 16 holds');
     const counts = Array.from({ length: 16 }, (_, l) => (l < symbols.length ? 1 : 0));
     const dht = Buffer.from([0xff, 0xc4, 0, 2 + 1 + 16 + symbols.length, 0x13, ...counts, ...symbols]);
@@ -364,6 +368,22 @@ function twiceRefined(arg) {
 }
 
 // The byte of scan `s`'s Ss in `r`.
+function unusedCode(arg) {
+    const scan = Number(arg);
+    return (f) => {
+        const w = wholeAcScan(f, scan);
+        if (w.ss !== w.se) throw new Error(`${input}: unused-code@${arg} needs a band of one coefficient`);
+        const r = f.rest;
+        const pass = (ahal, classes, unused) => {
+            const { dht, data } = writeAcScan(intervalsOf(w, (n, count, from) => Array.from({ length: count },
+                (_, j) => classes[(from + j) % 2]).flat()), unused);
+            return Buffer.concat([dht, headerOnSlot3(r, w.s, ahal), data]);
+        };
+        const written = [pass(0x01, [[[0, 1]], [{ eob: 1 }]], []), pass(0x10, [[{ eob: 1 }, { bit: 0 }], [[0, 1]]], [0x02])];
+        return { segments: f.segments, rest: Buffer.concat([r.subarray(0, w.s.header), ...written, r.subarray(w.s.end)]) };
+    };
+}
+
 function ssOf(r, s) { return s.header + 5 + 2 * r[s.header + 4]; }
 
 function dropScan(arg) {
@@ -503,7 +523,7 @@ for (const edit of edits.split(',')) {
         : name === 'drop-scan' ? dropScan(arg) : name === 'bogus' ? bogus(arg)
         : name === 'tables' ? tables(arg, false) : name === 'no-table' ? tables(arg, true)
         : name === 'adobe' ? adobeBefore(arg) : name === 'eob-past' ? eobPast(arg) : name === 'ac-again' ? acAgain(arg)
-        : name === 'twice-refined' ? twiceRefined(arg) : known[edit];
+        : name === 'twice-refined' ? twiceRefined(arg) : name === 'unused-code' ? unusedCode(arg) : known[edit];
     if (!apply) throw new Error(`derive-jpeg: no edit '${edit}'`);
     // a damage edit is the last, so the byte it names is the file's
     if (fault) throw new Error(`derive-jpeg: ${output}: an edit after its damage`);

@@ -16,7 +16,7 @@ import {
     image::DecodeOptions,
     image::png::decode,
     Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, encodeCases, encodeColourCases, promiseCases,
-    writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, webpHeaderCases, ktx2HeaderCases,
+    writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, webpHeaderCases, ktx2HeaderCases,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -258,6 +258,15 @@ fn uint8 main() {
         int32 lost = run.failures();
         println(s: "image tests: ${wrote} cases, ${lost} failed");
         return lost == 0 ? 0 : 1;
+    }
+    if (named(flag: "--cuts")) {
+        // a JPEG fixture's every cut, a line each, to compare with tools/reference/expected-jpeg.c's
+        for (int32 i = 0; i < 16; i = i + 1) {
+            Optional<string> a = args().get(at: i);
+            string name = match (a) { case Some(value: s): copy s; case None: ""; };
+            if (name.endsWith(suffix: ".jpg")) { printCuts(name: name); }
+        }
+        return 0;
     }
     fixtures(run: ref run);
     strictCases(run: ref run);

@@ -5,6 +5,8 @@
  * tests/src/expected_jpeg.kama:
  *
  *   expected-jpeg <dir>/<file.jpg>...
+ *   expected-jpeg --cuts <file.jpg>    a sound file's every cut, a line each, as `imagetests --cuts <file.jpg>` prints
+ *                                      the decoder's, to compare the two where a digest differs
  *
  * A decoded file is its size, its format and the CRC-32 of its samples in the layout `Image.bytes()` hands out. A
  * damaged file, one named damaged-*, is libjpeg-turbo's first warning or its refusal, whichever comes first: its
@@ -44,7 +46,15 @@
  * buffered, jdhuff.c:783-785), and its bit reader stops at a marker, never reading past it (jdhuff.c:301). Each byte
  * read is so where libjpeg-turbo stood, at most one past it. A fixture not named damaged-* that libjpeg-turbo warns
  * on fails the run, and so does a damaged one it reads with no warning. tools/reference/jpeg.sh builds libjpeg-turbo
- * without SIMD and runs it. */
+ * without SIMD and runs it.
+ *
+ * A sound file that ends early is held too, at every length from its first scan's first data byte to one byte short
+ * of the file: libjpeg-turbo's picture of it, a fake EOI given at its end as jdatasrc.c gives one, and whether any of
+ * the picture is missing, as `Image.isPartial()` says it (decision 9, 2026-12-26). A cut inside a segment between two
+ * scans is read as the file ended at that segment's 0xFF, since the fake EOI's bytes would be read as the segment's
+ * own. Something is missing where the bits ran out in a scan (JWRN_HIT_MARKER), or else where a component was never
+ * sent (no quant_table latched) or a progressive file's coefficient is not known in full (its coef_bits not 0). A row
+ * holds the CRC-32 of the cuts in order, five bytes each: the picture's CRC-32, highest byte first, then 1 or 0. */
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,7 +127,13 @@ static void src_skip(j_decompress_ptr d, long num) {
  * as B.1.1 lays it out: each marker past any fill 0xFF and its segment's length, and a scan's data to the first marker
  * in it that is not 0xFF 0x00 or a restart marker, each restart marker ending a segment and beginning one. The walk
  * stops at a byte that is not 0xFF where a marker is due, junk between two segments. */
-struct layout { long *starts; size_t nstarts; long *marks; size_t nmarks; long adobe; int scanned; };
+struct layout {
+    long *starts; size_t nstarts;
+    long *marks; size_t nmarks;
+    long *between; size_t nbetween;   /* each segment after the first scan, but the scans' data: its 0xFF, then its end */
+    long adobe;
+    int scanned;
+};
 static void push(long **a, size_t *n, long v) {
     *a = realloc(*a, (*n + 1) * sizeof **a);
     (*a)[(*n)++] = v;
@@ -135,6 +151,10 @@ static void lay_out(const unsigned char *b, size_t n, struct layout *l) {
         /* examine_app14's Adobe marker: 12 bytes of data or more, beginning "Adobe" */
         if (c == 0xEE && !l->scanned && length >= 2 + 12 && p + 4 + 12 <= n && memcmp(b + p + 4, "Adobe", 5) == 0) {
             l->adobe = (long)(p + 4 + 11);
+        }
+        if (l->scanned) {
+            push(&l->between, &l->nbetween, (long)p);
+            push(&l->between, &l->nbetween, (long)(p + 2 + length));
         }
         p += 2 + length;
         if (c != 0xDA) continue;
@@ -168,6 +188,7 @@ struct err {
     char msg[JMSG_LENGTH_MAX];
     struct bytes *src;
     const struct layout *lay;
+    int cut, ran;     /* the file is cut, and the bits ran out in a scan */
 };
 /* The byte libjpeg-turbo's first warning or refusal names, from where it stood (the header's table), or -1 */
 static long byte_of(j_common_ptr c, int code) {
@@ -218,13 +239,34 @@ static int read_past(j_common_ptr c, int code) {
 }
 /* a warning is a level below 0; a trace message, 0 and above, is not one */
 static void on_message(j_common_ptr c, int level) {
-    if (level < 0 && !read_past(c, c->err->msg_code)) first_spoken(c);
+    struct err *e = (struct err *)c->err;
+    int code = c->err->msg_code;
+    if (level >= 0) return;
+    if (e->cut) {
+        /* what a sound file's cut gives: its end, a scan's bits run out, a restart marker not there, then codes read
+         * from the zeros put after them, and bytes after coded data; any other is a warning a cut does not explain */
+        if (code == JWRN_HIT_MARKER) e->ran = 1;
+        if (code == JWRN_JPEG_EOF || code == JWRN_HIT_MARKER || code == JWRN_MUST_RESYNC || code == JWRN_EXTRANEOUS_DATA
+            || code == JWRN_NOT_SEQUENTIAL || (code == JWRN_HUFF_BAD_CODE && e->ran)) return;
+    } else if (read_past(c, code)) return;
+    first_spoken(c);
+}
+
+/* Whether any of a cut file's picture is missing (the header's last rule), once libjpeg-turbo has read it all */
+static int missing(j_decompress_ptr d) {
+    if (((struct err *)d->err)->ran) return 1;
+    for (int c = 0; c < d->num_components; c++) {
+        if (d->comp_info[c].quant_table == NULL) return 1;
+        for (int k = 0; d->progressive_mode && k < DCTSIZE2; k++) if (d->coef_bits[c][k] != 0) return 1;
+    }
+    return 0;
 }
 
 /* `data` decoded to `space`, JCS_EXT_RGBA or JCS_GRAYSCALE: its samples, or NULL where libjpeg-turbo refused it, and
- * in `e` its first warning or refusal. `grey` says whether the file is one component. */
+ * in `e` its first warning or refusal. `grey` says whether the file is one component. `cut` says `data` is a sound
+ * file's first bytes, and `part` then whether any of its picture is missing. */
 static unsigned char *decode(const unsigned char *data, unsigned long n, const struct layout *lay, J_COLOR_SPACE space,
-                             int *w, int *h, size_t *bytes, int *grey, struct err *e) {
+                             int cut, int *w, int *h, size_t *bytes, int *grey, int *part, struct err *e) {
     struct jpeg_decompress_struct d;
     struct bytes src;
     unsigned char *volatile px = NULL;
@@ -232,6 +274,8 @@ static unsigned char *decode(const unsigned char *data, unsigned long n, const s
     e->pub.error_exit = on_error;
     e->pub.emit_message = on_message;
     e->spoke = 0;
+    e->cut = cut;
+    e->ran = 0;
     e->code = 0;
     e->at = -1;
     e->msg[0] = 0;
@@ -268,12 +312,44 @@ static unsigned char *decode(const unsigned char *data, unsigned long n, const s
         JSAMPROW row = px + stride * d.output_scanline;
         jpeg_read_scanlines(&d, &row, 1);
     }
+    *part = cut && missing(&d);
     jpeg_finish_decompress(&d);
     jpeg_destroy_decompress(&d);
     return px;
 }
 
-static int one(const char *path) {
+/* A sound file's every cut, from its first scan's first data byte to one byte short of the file: the row's digest, or
+ * with `list` a line each, its length, the picture's CRC-32 and whether any is missing. Not 0 where libjpeg-turbo
+ * refused one or warned of what a cut does not explain. */
+static int cuts(const char *path, const unsigned char *data, size_t n, const struct layout *lay, int list) {
+    long from = lay->starts[0];
+    unsigned char *all = malloc((n - (size_t)from) * 5 + 1), *o = all;
+    int bad = 0;
+    for (size_t length = (size_t)from; length < n; length++) {
+        size_t read = length;
+        for (size_t i = 0; i < lay->nbetween; i += 2) {
+            if ((long)length > lay->between[i] && (long)length < lay->between[i + 1]) read = (size_t)lay->between[i];
+        }
+        struct err e;
+        int w = 0, h = 0, grey = 0, part = 0;
+        size_t bytes = 0;
+        unsigned char *px = decode(data, (unsigned long)read, lay, JCS_EXT_RGBA, 1, &w, &h, &bytes, &grey, &part, &e);
+        if (e.spoke) {
+            fprintf(stderr, "%s, cut to %zu bytes: libjpeg-turbo: %s\n", path, length, e.msg);
+            bad = 1;
+        }
+        unsigned long crc = px ? crc_of(px, bytes) : 0;
+        if (list) printf("%zu %lu %d\n", length, crc, part);
+        for (int k = 24; k >= 0; k -= 8) *o++ = (unsigned char)(crc >> k);
+        *o++ = (unsigned char)part;
+        free(px);
+    }
+    if (!list) printf("    t.cut(name: \"%s\", from: %ld, crc: %luui32);\n", base(path), from, crc_of(all, (size_t)(o - all)));
+    free(all);
+    return bad;
+}
+
+static int one(const char *path, int list) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "%s: cannot open\n", path); return 1; }
     fseek(f, 0, SEEK_END);
@@ -287,10 +363,13 @@ static int one(const char *path) {
     lay_out(data, (size_t)n, &lay);
     struct err e;
     int damaged = strncmp(base(path), "damaged-", 8) == 0;
-    int w = 0, h = 0, grey = 0, bad = 0;
+    int w = 0, h = 0, grey = 0, part = 0, bad = 0;
     size_t bytes = 0;
-    unsigned char *px = decode(data, (unsigned long)n, &lay, JCS_EXT_RGBA, &w, &h, &bytes, &grey, &e);
-    if (damaged) {
+    unsigned char *px = decode(data, (unsigned long)n, &lay, JCS_EXT_RGBA, 0, &w, &h, &bytes, &grey, &part, &e);
+    if (list) {
+        if (damaged || e.spoke) { fprintf(stderr, "%s: --cuts takes a sound file\n", path); bad = 1; }
+        else bad = cuts(path, data, (size_t)n, &lay, 1);
+    } else if (damaged) {
         if (!e.spoke) { fprintf(stderr, "%s: libjpeg-turbo reads it with no warning\n", path); bad = 1; }
         else if (e.at < 0) { fprintf(stderr, "%s: libjpeg-turbo: %s (%s), whose byte has no rule yet\n", path, e.msg, g_codes[e.code]); bad = 1; }
         else printf("    t.damaged(name: \"%s\", libjpeg: \"%s\", at: %ld);\n", base(path), g_codes[e.code], e.at);
@@ -302,30 +381,34 @@ static int one(const char *path) {
                base(path), w, h, crc_of(px, bytes));
         if (grey) {
             free(px);
-            px = decode(data, (unsigned long)n, &lay, JCS_GRAYSCALE, &w, &h, &bytes, &grey, &e);
+            px = decode(data, (unsigned long)n, &lay, JCS_GRAYSCALE, 0, &w, &h, &bytes, &grey, &part, &e);
             if (e.spoke) { fprintf(stderr, "%s: libjpeg-turbo, kept grey: %s\n", path, e.msg); bad = 1; }
             else printf("    t.grey(name: \"%s\", format: PixelFormat::R8Unorm, crc: %luui32);\n", base(path), crc_of(px, bytes));
         }
+        bad |= cuts(path, data, (size_t)n, &lay, 0);
     }
     free(px);
     free(lay.starts);
     free(lay.marks);
+    free(lay.between);
     free(data);
     return bad;
 }
 
 int main(int argc, char **argv) {
     crc_init();
+    if (argc == 3 && strcmp(argv[1], "--cuts") == 0) return one(argv[2], 1);
     printf("// Generated by tools/reference/jpeg.sh from libjpeg-turbo %s, built without SIMD: do not edit. Each fixture as\n",
            getenv("LJT_VERSION") ? getenv("LJT_VERSION") : "(unknown)");
     printf("// libjpeg-turbo decodes it at the browsers' settings (tools/reference/expected-jpeg.c): its size, format and the\n");
-    printf("// CRC-32 of its samples as RGBA, then kept grey where it is one component; a damaged one, libjpeg-turbo's first\n");
-    printf("// warning or refusal and the byte it names, as expected-jpeg.c finds it.\n");
+    printf("// CRC-32 of its samples as RGBA, then kept grey where it is one component, then the CRC-32 of its every cut's\n");
+    printf("// picture and whether any of it is missing; a damaged one, libjpeg-turbo's first warning or refusal and the byte\n");
+    printf("// it names, as expected-jpeg.c finds it.\n");
     printf("import { image::PixelFormat, image::AlphaMode, Table };\n\n");
     printf("export { fillExpectedJpeg };\n\n");
     printf("fn void fillExpectedJpeg(ref Table t) {\n");
     int bad = 0;
-    for (int i = 1; i < argc; i++) bad |= one(argv[i]);
+    for (int i = 1; i < argc; i++) bad |= one(argv[i], 0);
     printf("}\n");
     return bad;
 }
