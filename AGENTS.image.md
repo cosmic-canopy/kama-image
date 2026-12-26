@@ -60,7 +60,9 @@ scan sent twice. Step 7c was decided and built the same day (§ Decided, 9): wit
 fixture gives libjpeg-turbo's picture and says whether any of it is missing. Step 7d holds the limits: what each kind of
 file needs, worked out by hand, decoded within and refused a byte under. The count is kept in 64 bits, which a 32-bit
 native host needs; no leg here is one, so that is unproved by a run. Step 7e holds every single-bit flip of every JPEG
-fixture to libjpeg-turbo's answer in the gate's sweep, which completes step 7; steps 8 and 9 are left.
+fixture to libjpeg-turbo's answer in the gate's sweep, which completes step 7. Step 8, the request, was built with step
+2: every fixture is asked through it on every leg, natively answered at its first poll and `Taken` at its second, and
+on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, is left.
 
 ## Decided
 
