@@ -1,0 +1,7 @@
+# luma AC01 sent whole and the rest of its AC at Al 2, chroma AC at Al 1: block smoothing estimates the others but
+# never AC01, which is known, and DC interpolation is off
+0,1,2: 0 0 0 0;
+0: 1 1 0 0;
+0: 2 63 0 2;
+1: 1 63 0 1;
+2: 1 63 0 1;

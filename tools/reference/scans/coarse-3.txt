@@ -1,0 +1,5 @@
+# the AC bands at Al 4 and 3, never refined, so block smoothing estimates AC01 to AC02 up to 15 and 7
+0,1,2: 0 0 0 0;
+0: 1 5 0 4;
+1: 1 63 0 3;
+2: 1 63 0 3;

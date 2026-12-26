@@ -484,7 +484,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded. 2,956 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded. 2,964 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -522,7 +522,7 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
-- **JPEG decoding** (`tests/src/jpegdecode.kama`): each of the 45 fixtures of `tests/fixtures/jpeg/`, which
+- **JPEG decoding** (`tests/src/jpegdecode.kama`): each of the 47 fixtures of `tests/fixtures/jpeg/`, which
   `tools/reference/jpeg.sh` writes with libjpeg-turbo 3.2.2's `cjpeg` from images `craft-jpeg.mjs` draws, or derives
   from another by editing its markers (`derive-jpeg.mjs`), the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their CRC-32) as
   `expected-jpeg.c` decodes it, and with `keepGrey` to its grey samples where it is one component; each answered at its

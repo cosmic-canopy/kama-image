@@ -469,7 +469,9 @@ block smoothing.
        where the decoder refuses it, so the reference must find a bad code itself before it can hold such a file; a
        progression libjpeg-turbo warns of (`JWRN_BOGUS_PROGRESSION`), refused; a progressive file that defines no
        Huffman table, refused as libjpeg-turbo refuses it; an end-of-band run past a restart marker, which cjpeg never
-       writes and `process_restart` ends; and for `partial`, the coefficient bits of the scan before the one cut short,
+       writes and `process_restart` ends; a band's first AC scan sent twice, which cjpeg refuses to write and
+       libjpeg-turbo reads with no warning, its first scan's odd coefficients then left for a refinement to find their
+       bit at Al set (`decode_mcu_AC_refine`'s "do nothing if already set it"); and for `partial`, the coefficient bits of the scan before the one cut short,
        which `decompress_smooth_data` smooths that scan's rows with (`prev_coef_bits_latch`).
 
 ## Where the truth is

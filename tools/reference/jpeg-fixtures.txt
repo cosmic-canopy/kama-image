@@ -55,6 +55,8 @@ grey-33x29-dc-only            grey-33x29.pgm      -quality 75 -scans tools/refer
 ycc420-33x20-dc-only          colour-33x20.ppm    -quality 75 -sample 2x2 -scans tools/reference/scans/dc-only-3.txt
 ycc420-33x20-partial          colour-33x20.ppm    -quality 75 -sample 2x2 -scans tools/reference/scans/partial-3.txt
 ycc444-33x29-refined          colour-33x29.ppm    -quality 75 -sample 1x1 -scans tools/reference/scans/refined-3.txt
+ycc444-33x29-first-ac         colour-33x29.ppm    -quality 75 -sample 1x1 -scans tools/reference/scans/first-ac-3.txt
+ycc444-64x48-coarse           colour-64x48.ppm    -quality 75 -sample 1x1 -scans tools/reference/scans/coarse-3.txt
 ycc444-33x29-sequential-scans colour-33x29.ppm    -quality 75 -sample 1x1 -scans tools/reference/scans/sequential-2.txt
 ycc420-33x29-sequential-each  colour-33x29.ppm    -quality 75 -sample 2x2 -scans tools/reference/scans/sequential-each.txt
 ycc420-33x29-sequential-each-dqt ycc420-33x29-sequential-each.jpg dqt-after-first
