@@ -1,9 +1,9 @@
 # @kama/image
 
 Image codecs for [kama](https://kama-lang.org), on every target kama builds for, the web included. **PNG decodes and
-encodes today, and a PNG's, a JPEG's, a WebP's or a KTX2's header reads alone;** JPEG, KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest
-follow, in the order [ROADMAP.md](ROADMAP.md) gives. It names no engine and needs no GPU, so a tool, a server, a content
-pipeline and a renderer use it alike.
+encodes today, a JPEG decodes, on the web by the browser, and a PNG's, a JPEG's, a WebP's or a KTX2's header reads
+alone;** KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest follow, in the order [ROADMAP.md](ROADMAP.md) gives. It
+names no engine and needs no GPU, so a tool, a server, a content pipeline and a renderer use it alike.
 
 ```sh
 kama pkg add kama.json @kama/image --version ^0.1.1     # from the official registry, registry.kama-lang.org
@@ -37,9 +37,9 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 
 | module | what it holds |
 |---|---|
-| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `ImageInfo` and `ImageFormat` |
+| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `DecodeRequest` and `DecodeStatus`; `ImageInfo` and `ImageFormat` |
 | `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported; `formatOf`: the format a signature names |
-| `image::jpeg` | `readHeader` and `JpegHeader`: a JPEG's facts to its frame header |
+| `image::jpeg` | `request`: a JPEG decoded, as a request polled until it answers, at once natively and once the browser has decoded it on the web; `readHeader` and `JpegHeader`: its facts to its frame header |
 | `image::ktx2` | `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
 | `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 | `image::webp` | `readHeader` and `WebPHeader`: a WebP's facts as libwebp's demuxer reads them, its frames among them |

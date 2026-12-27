@@ -46,32 +46,18 @@ type resource Checked {
     public const fn isize to(isize piece) { return this.ranges[2 * piece + 1]; }
 }
 
-// `from` to `to` added to `ranges`, joined to the last where it begins at its end.
-fn void keep(ref DynamicArray<isize> ranges, isize from, isize to) {
-    if (from >= to) { return; }
-    isize n = ranges.length();
-    if (n > 0 && ranges[n - 1] == from) { ranges[n - 1] = to; return; }
-    ranges.add(item: from);
-    ranges.add(item: to);
-}
-
 // What the browser is handed of a file the check has read, to its EOI or, cut short, to its end or to the segment it
 // ends inside.
 fn DynamicArray<isize> handed(ConstView<uint8> b) {
     DynamicArray<isize> ranges = DynamicArray.empty();
-    keep(ranges: ref ranges, from: 0, to: 2);
-    isize at = 2;
+    isize at = 0;
     while (true) {
         uint8 code = 0;
         Result<isize, ImageError> mr = marker(b: b, from: at, code: ref code);
         isize after = match (mr) { case Ok(value: v): v; case Err(error: _): { return give ranges; } };
-        if (code == 0xD9) {
-            keep(ranges: ref ranges, from: at, to: after);
-            return give ranges;
-        }
         isize end = after;
         bool kept = true;
-        if (code != 0x01 && (code < 0xD0 || code > 0xD7)) {
+        if (code != 0x01 && (code < 0xD0 || code > 0xD9)) {
             Result<isize, ImageError> lr = segmentLength(b: b, at: after);
             isize length = match (lr) { case Ok(value: v): v; case Err(error: _): { return give ranges; } };
             end = after + length;
@@ -80,12 +66,15 @@ fn DynamicArray<isize> handed(ConstView<uint8> b) {
                        || (code == 0xEE && isAdobe(b: b, data: after + 2, size: length - 2));
             }
         }
-        // a scan's data, and what follows a restart marker, to the next marker that is no restart marker
+        // a scan's data, and what follows a restart marker, to the next marker
         if (code == 0xDA || (code >= 0xD0 && code <= 0xD7)) {
             end = nextMarker(b: b, from: end);
-            while (end + 1 < b.length() && b[end + 1] >= 0xD0 && b[end + 1] <= 0xD7) { end = nextMarker(b: b, from: end + 2); }
         }
-        if (kept) { keep(ranges: ref ranges, from: at, to: end); }
+        if (kept) {
+            ranges.add(item: at);
+            ranges.add(item: end);
+        }
+        if (code == 0xD9) { return give ranges; }
         at = end;
     }
 }

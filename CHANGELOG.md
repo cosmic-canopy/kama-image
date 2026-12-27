@@ -7,11 +7,13 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `image::jpeg::request` and `DecodeRequest`: a JPEG decoded natively, its samples libjpeg-turbo 3.2.2's byte for byte:
+- `image::jpeg::request` and `DecodeRequest`: a JPEG decoded, its samples libjpeg-turbo 3.2.2's byte for byte:
   sequential and progressive, one component or three at any whole sampling, restart intervals and block smoothing, with
-  `keepGrey`, `partial` and `DecodeLimits`. A damaged file is refused at its byte; rows past the frame's in a file of one
-  scan, as some cameras write them, are read past. On the web a cut or malformed file is refused as natively, and any other as
-  `Unsupported` until the browser's decoder is behind it (IMG-4).
+  `keepGrey`, `partial` and `DecodeLimits`. A damaged file is refused at its byte; rows past the frame's in a file of
+  one scan, as some cameras write them, are read past. Natively a decoder written in kama answers at the first poll. On
+  the web the browser decodes it, a frame or more later, with no Exif orientation or ICC profile applied, once kama has
+  checked the file: a cut or malformed one is refused as natively, and only a fault inside the coded data is the
+  browser's to draw or refuse (IMG-4).
 
 ### Changed
 

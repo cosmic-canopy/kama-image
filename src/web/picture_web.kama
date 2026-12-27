@@ -1,0 +1,55 @@
+file @compileFor(ARCH_WASM32);
+// A picture the browser decodes (js/imageseam.js), on the web: a file handed over in pieces with its media type, then
+// polled until its samples are here. A request's web half (src/request.kama); natively a request holds none
+// (decoding_native.kama).
+
+import { std::collections::ConstView, std::collections::FixedArray };
+export { Picture, PictureState };
+
+extern "imageseam.h";
+extern fn int32 imageseam_web_new(int32 size);
+extern fn void imageseam_web_piece(int32 id, UnsafeConstPtr<uint8> from, int32 size);
+extern fn void imageseam_web_decode(int32 id, UnsafeConstPtr<cchar> type, int32 width, int32 height);
+extern fn int32 imageseam_web_state(int32 id);
+extern fn void imageseam_web_take(int32 id, UnsafePtr<uint8> into, int32 size, int32 channels);
+extern fn void imageseam_web_drop(int32 id);
+
+// `Refused` where the browser would not decode the file, and `Unreadable` where this browser decodes no picture for a
+// page (node), or gives none of its pixels back as they are.
+type enum PictureState { Waiting, Here, Refused, Unreadable }
+
+type resource Picture {
+    int32 id;
+    isize w;
+    isize h;
+
+    // A picture of `width` by `height`, its file `size` bytes, each handed over by `add` before `ask`.
+    public unsafe ctor of(isize size, isize width, isize height) {
+        this.id = imageseam_web_new(size: cast<int32>(size));
+        this.w = width;
+        this.h = height;
+    }
+    unsafe ~Picture() { imageseam_web_drop(id: this.id); }
+
+    // The file's next bytes, copied.
+    public unsafe fn void add(ConstView<uint8> piece) {
+        imageseam_web_piece(id: this.id, from: piece.dataPtr(), size: cast<int32>(piece.length()));
+    }
+    // The browser asked, for a file of the media type `type`.
+    public unsafe fn void ask(const ref string type) {
+        imageseam_web_decode(id: this.id, type: type.cstr(), width: cast<int32>(this.w), height: cast<int32>(this.h));
+    }
+    public unsafe const fn PictureState state() {
+        int32 s = imageseam_web_state(id: this.id);
+        return s == 0 ? PictureState::Waiting : (s == 1 ? PictureState::Here : (s == 2 ? PictureState::Refused : PictureState::Unreadable));
+    }
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    // Its samples, once `Here`, 8 bits each: RGBA, or with `red` its red alone.
+    public unsafe const fn FixedArray<uint8> samples(bool red) {
+        int32 channels = red ? 1 : 4;
+        FixedArray<uint8> out = FixedArray.make(size: this.w * this.h * cast<isize>(channels));
+        imageseam_web_take(id: this.id, into: out.dataPtrMut(), size: cast<int32>(out.length()), channels: channels);
+        return give out;
+    }
+}

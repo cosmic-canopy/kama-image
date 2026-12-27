@@ -319,6 +319,45 @@ descriptor, the key/value data and the supercompression global data. Its level i
 reads neither `pHYs` nor `acTL`. `png::detail` already holds `Chunks` and `spaceOf`, which the decoder and the encoder
 share, so the colour chunks give one `ColorSpace` everywhere.
 
+## 7. A JPEG on the web, by the browser (IMG-4, step 9)
+
+Measured on 2026-12-26 on the Linux box in the pinned Chrome for Testing 157.0.8103.50 and Firefox 160.0, headless,
+before step 9's code was written, on IMG-4's fixtures and against libjpeg-turbo 3.2.2 built without its assembly; what
+was read at source is kyoten's rendering.md § Decided, 2026-12-26.
+
+- **A sound file's pixels are libjpeg-turbo's,** all 73 fixtures' byte for byte in both browsers, read back through a
+  `VideoFrame` or a 2D canvas. The frame's own format is `BGRX` in both.
+- **An Exif orientation is applied whatever `createImageBitmap` is told,** and an ICC profile is left alone with
+  `colorSpaceConversion: 'none'`. With both segments left out of the copy the browser is given, every option gives the
+  file's own pixels.
+- **The time to read back,** in milliseconds, medians at 512², 2048² and 4096²: Chrome 0.60, 10.2 and 42.9 through a
+  frame in its own format, and 0.76, 13.0 and 49.1 through a canvas; Firefox 1.25, 14.0 and 42.0, and 2.02, 14.3 and
+  44.0. Asked for RGBA, Firefox's frame takes 2.58, 27.0 and 85.0. So a frame is read in its own order, and red and blue
+  are swapped in the page. Safari's `copyTo` has no `format` to ask with (MDN's compatibility data).
+- **A file cut short and ended with an EOI is drawn,** 38,314 cuts of the 73 fixtures tried. 1,010 differ from
+  libjpeg-turbo's in Chrome and 1,176 in Firefox, each within one MCU, and each is the picture libjpeg-turbo built with
+  its assembly gives; the assembly turned off gives the reference's. Chrome refuses 3,338, all in the five sequential
+  fixtures of several scans. Firefox refuses none.
+- **A damaged file:** both refuse every one libjpeg-turbo refuses, and draw every one it only warns of, but that Chrome
+  refuses the one cut short with no EOI.
+- **A side past 32,767** is more than Chromium makes a `VideoFrame` of. Read in pieces 16,384 across, each a bitmap of
+  its own, it is exact. A copy into a larger buffer needs its offset and every whole stride to fit, though its last row
+  ends short, so a piece not at the left edge needs a row more than the picture.
+- **A Blob in parts** is refused by Firefox where its first part holds fewer than 3 bytes, by which it tells the type,
+  so the copy is one buffer.
+
+What it adds to a page that decodes one JPEG, built `--release` at kama 0.9.1111 and emcc 7.0.4, in bytes, after brotli
+at quality 11 in brackets:
+
+| the page | wasm | JS |
+|---|---|---|
+| every JPEG refused, before step 9 | 17,233 (6,846) | 23,013 (8,701) |
+| the check, then the browser: as built | 47,134 (16,832) | 24,655 (9,325) |
+| kama's own decoder in its place | 68,334 (23,555) | 23,013 (8,753) |
+
+So the browser's decode costs a page 10.6 KB, and kama's own would cost 6.2 KB more. A page that decodes PNG alone is
+the same bytes as before.
+
 ## The probes
 
 | probe | what it measures | run |

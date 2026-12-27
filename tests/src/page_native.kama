@@ -1,0 +1,10 @@
+file @compileFor(!ARCH_WASM32);
+// The page's cases are the web's alone (page_web.kama).
+
+import { core::println, Run };
+export { pageCases };
+
+fn uint8 pageCases(Run run) {
+    println(s: "image tests: --page is the web build's, on a page");
+    return 1;
+}

@@ -1,0 +1,9 @@
+file @compileFor(!ARCH_WASM32);
+// A JPEG's request natively (request.kama): decoded as it is asked for, by the package's own decoder.
+
+import { std::collections::ConstView, image::DecodeOptions, image::DecodeRequest, image::jpeg::detail::decode as decodeJpeg };
+export { ask };
+
+fn DecodeRequest ask(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    return DecodeRequest.answered(result: decodeJpeg(bytes: bytes, options: options));
+}

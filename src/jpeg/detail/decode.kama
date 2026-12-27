@@ -6,9 +6,9 @@
 // entropy-coded data between them, block by block (jdhuff.c's decode_mcu_slow), each block dequantized and turned to
 // samples (idct.kama).
 //
-// It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 to 7: one component or three, each sampled at any whole
-// factor of the image's, sequential in one scan or several, or progressive, with block smoothing, with a restart
-// interval or none, and with `partial` a file that ends early. Arithmetic coding and 12 bits are refused on every leg, and CMYK, YCCK and lossless are IMG-15's.
+// It decodes one component or three, each sampled at any whole factor of the image's, sequential in one scan or
+// several, or progressive, with block smoothing, with a restart interval or none, and with `partial` a file that ends
+// early. Arithmetic coding and 12 bits are refused on every leg, and CMYK, YCCK and lossless are IMG-15's.
 
 import {
     std::collections::ConstView, std::collections::FixedArray,

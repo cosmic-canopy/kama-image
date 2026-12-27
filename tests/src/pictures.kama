@@ -1,0 +1,65 @@
+// The pictures held pixel by pixel (tools/reference/jpeg-pictures.mjs), and how two are compared: a checksum says only that
+// a picture differs, never where.
+
+import {
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    image::Image, image::ImageError, image::DecodeOptions, image::PixelFormat, image::png::decode,
+};
+
+export { CutPicture, picture, apart };
+
+// One cut's picture on its fixture's sheet: the fixture, the length it is cut to, and its place down the sheet.
+type resource CutPicture {
+    string fixture;
+    isize length;
+    isize place;
+
+    public ctor of(string name, isize length, isize place) {
+        this.fixture = give name;
+        this.length = length;
+        this.place = place;
+    }
+    public const fn string name() { return copy this.fixture; }
+    public const fn isize cut() { return this.length; }
+    public const fn isize row() { return this.place; }
+}
+
+// fixtures/jpeg-pictures/`name`.png, as RGBA; None where it cannot be read, which fails the case that wants it.
+fn Optional<Image> picture(const ref string name) {
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg-pictures/${name}.png");
+    DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: _): DynamicArray.empty(); };
+    Result<Image, ImageError> made = decode(bytes: file.view(), options: DecodeOptions.defaults());
+    return match (give made) { case Ok(value: img): Optional::Some(value: give img); case Err(error: _): Optional::None; };
+}
+
+// "" where every pixel of `got` that differs from the picture of its size `from` rows down `sheet` lies in one box of
+// `across` by `down`, 0 by 0 for none at all; else where they lie.
+fn string apart(const ref Image got, const ref Image sheet, isize from, isize across, isize down) {
+    isize w = got.width();
+    isize h = got.height();
+    isize sw = sheet.width();
+    isize sh = sheet.height();
+    if (w != sw || from + h > sh) { return "size ${w}x${h}, its sheet ${sw}x${sh}"; }
+    if (got.format() != PixelFormat::Rgba8Unorm || sheet.format() != PixelFormat::Rgba8Unorm) { return "not RGBA"; }
+    isize left = w;
+    isize right = -1;
+    isize top = h;
+    isize bottom = -1;
+    borrow got.samples8() as a {
+        borrow sheet.samples8() as b {
+            for (isize y = 0; y < h; y = y + 1) {
+                for (isize x = 0; x < w; x = x + 1) {
+                    isize i = (y * w + x) * 4;
+                    isize j = i + from * w * 4;
+                    if (a[i] == b[j] && a[i + 1] == b[j + 1] && a[i + 2] == b[j + 2] && a[i + 3] == b[j + 3]) { continue; }
+                    if (x < left) { left = x; }
+                    if (x > right) { right = x; }
+                    if (y < top) { top = y; }
+                    if (y > bottom) { bottom = y; }
+                }
+            }
+        }
+    }
+    if (right - left < across && bottom - top < down) { return ""; }
+    return "differs from libjpeg-turbo's from ${left},${top} to ${right},${bottom}, past ${across}x${down}";
+}

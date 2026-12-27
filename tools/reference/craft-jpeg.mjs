@@ -50,3 +50,12 @@ write('colour-64x48.ppm', 64, 48, 3, 6);
 write('colour-4x13.ppm', 4, 13, 3, 7);
 // at 4:2:0, luma 3 block rows over 2 MCU rows, so the last MCU row holds one real block row and a padded one
 write('colour-33x20.ppm', 33, 20, 3, 8);
+// past 32,767 across, and down, the longest side Chromium makes a VideoFrame of: each 8 samples of one value, every block
+// another than those beside it, so a piece read back a sample out of place shows, and a block codes in a few bytes
+function long(name, w, h) {
+    const px = Buffer.alloc(w * h);
+    for (let i = 0; i < w * h; i++) px[i] = 16 + ((((w > h ? i % w : Math.floor(i / w)) >> 3) * 37) % 224);
+    fs.writeFileSync(path.join(outDir, name), Buffer.concat([Buffer.from(`P5\n${w} ${h}\n255\n`, 'latin1'), px]));
+}
+long('grey-32769x3.pgm', 32769, 3);
+long('grey-3x32769.pgm', 3, 32769);

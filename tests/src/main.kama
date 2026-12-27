@@ -17,6 +17,7 @@ import {
     image::png::decode,
     Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, jpegSweep, fillExpectedJpeg, encodeCases, encodeColourCases, promiseCases,
     writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, printFlips, webpHeaderCases, ktx2HeaderCases,
+    pageCases,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -257,8 +258,19 @@ fn isize partOf(const ref string flag, bool last) {
     return -1;
 }
 
+// What this program was built as, which a page's run prints first, so the gate holds each of its legs to the build it
+// names: a release leg that lost its `--release` would run no Closure over the page's JS, and say nothing of it.
+@compileFor(RELEASE) fn string buildKind() { return "release"; }
+@compileFor(DEBUG) fn string buildKind() { return "debug"; }
+
 fn uint8 main() {
     Run run = Run.make();
+    if (named(flag: "--page")) {
+        // JPEG as this page's browser decodes it: `main` returns, and the cases go on from the app's ticks
+        string built = buildKind();
+        println(s: "build: ${built}");
+        return pageCases(run: give run);
+    }
     isize parts = partOf(flag: "--sweep", last: true);
     if (parts > 0) {
         isize part = partOf(flag: "--sweep", last: false);

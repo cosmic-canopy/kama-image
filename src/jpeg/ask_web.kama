@@ -1,0 +1,33 @@
+file @compileFor(ARCH_WASM32);
+// A JPEG's request on the web (request.kama): checked, then the browser asked for the picture of a copy of the file that
+// holds what its decode reads and nothing else.
+
+import {
+    std::collections::ConstView,
+    image::ImageError, image::DecodeOptions, image::DecodeRequest, image::AlphaMode,
+    image::jpeg::detail::check as checkJpeg, image::jpeg::detail::Checked,
+    image::web::Picture, image::web::Decoding,
+};
+export { ask };
+
+fn DecodeRequest ask(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    Result<Checked, ImageError> r = checkJpeg(bytes: bytes, options: options);
+    Checked file = match (give r) {
+        case Ok(value: c): give c;
+        case Err(error: e): { return DecodeRequest.answered(result: Result::Err(error: e)); }
+    };
+    // a file cut short is ended with an EOI, as libjpeg-turbo's sources end one
+    InlineArray<uint8>#(2) eoi = [0xFF, 0xD9];
+    isize size = file.cut() ? 2 : 0;
+    for (isize i = 0; i < file.pieces(); i = i + 1) { size = size + file.to(piece: i) - file.from(piece: i); }
+    Picture picture = Picture.of(size: size, width: file.width(), height: file.height());
+    for (isize i = 0; i < file.pieces(); i = i + 1) {
+        isize from = file.from(piece: i);
+        picture.add(piece: bytes.slice(from: from, count: file.to(piece: i) - from));
+    }
+    if (file.cut()) { picture.add(piece: eoi.view()); }
+    picture.ask(type: "image/jpeg");
+    return DecodeRequest.asked(decoding: Decoding.of(picture: give picture, colorSpace: file.colorSpace(), alpha: AlphaMode::Opaque,
+                                                     grey: options.keepGrey && file.grey(),
+                                                     cut: file.cut() ? cast<int64>(bytes.length()) : -1));
+}

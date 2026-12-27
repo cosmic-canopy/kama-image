@@ -18,10 +18,10 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
   header with it, as Chrome and Firefox refuse it;
 - **KTX2's header** (IMG-14's fourth part, 2026-12-21): read as libktx reads it before its pixels, its DFD and
   key/value data with it, as Godot 4 refuses it;
-- **JPEG decoding, begun** (IMG-4, 2026-12-25, kama 0.9.1232): a decode request, the one shape of a decode on every
-  leg, and natively a decoder of sequential files of one scan or several and of progressive files, of one component or
-  three, chroma subsampled at any whole factor, with restart intervals and block smoothing, libjpeg-turbo 3.2.2's
-  samples byte for byte, those of a file that ends early too with `partial`.
+- **JPEG decoding** (IMG-4, 2026-12-26): a decode request, the one shape of a decode on every leg; natively a decoder of
+  sequential and progressive files, of one component or three, chroma subsampled at any whole factor, with restart
+  intervals and block smoothing, libjpeg-turbo 3.2.2's samples byte for byte, those of a file that ends early too with
+  `partial`; and on the web the browser's, once the file is checked by the same reading of its markers.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
@@ -139,7 +139,9 @@ match (give s) {
 
 `poll()` gives `DecodeStatus::Pending` until the decode answers, then `Ready(image)` once, or `Failed(error)` at that
 poll and every one after; a poll after `Ready` is `Failed` with `Taken`. Natively the file is decoded as the request is
-made, and its first poll answers.
+made, and its first poll answers. On the web a file refused before the browser is asked is answered at the first poll too,
+and any other once the browser has decoded it, a frame or more later. A request dropped unanswered gives up the browser's
+picture.
 
 ## Decode options
 
@@ -155,7 +157,7 @@ height maps and masks; any other image decodes as without it. A caller raises or
 
 | limit | default | what it bounds |
 |---|---|---|
-| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates by the file, in all: the samples, a PNG's compressed data and the rows on the way, and a JPEG's components and their coefficients (§ JPEG decoding); not its working tables, the same for any file and under 48 KB |
+| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates by the file, in all: the samples, a PNG's compressed data and the rows on the way, and a JPEG's components and their coefficients, or on the web its picture as the page reads it back (§ JPEG decoding); not its working tables, the same for any file and under 48 KB |
 | `maxChunkBytes` | 8,000,000 | every chunk of a PNG but image data |
 | `maxAncillaryChunks` | 1,000 | how many ancillary chunks a PNG may hold |
 
@@ -308,7 +310,8 @@ no pixel. Nothing it reads allocates with the file, so it takes no options.
 
 `image::jpeg::request(bytes:, options:) -> DecodeRequest` decodes a JPEG natively with a decoder ported from
 libjpeg-turbo 3.2.2 at the browsers' settings (`JDCT_ISLOW`), so its samples are libjpeg-turbo's byte for byte. On the
-web it is refused as `Unsupported`, and the native decoder adds nothing to a web build.
+web the browser decodes it, once the file is checked (below), and the native decoder adds nothing to a web build. A sound
+file has the same samples on every leg.
 
 - **Decoded:** one component, or three each sampled at any whole factor of the image's, at 8 bits, sequential (SOF0
   or SOF1) in one scan or several, or progressive (SOF2), each scan's band and successive approximation as
@@ -356,6 +359,25 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   `isPartial()` is then true where a scan ran out of bits, a component was never sent, or a progressive file's
   coefficients are not all known in full, and false where only what follows the last scan's data is lost. A file that
   ends before its first scan's header is whole, and every fault but the file's end, is refused as without `partial`.
+- **On the web the file is checked, then the browser asked.** The check reads every marker, table and scan header by the
+  native decoder's own code, and each scan's restart markers in turn, so a cut or malformed file is refused as natively,
+  for the same reason at the same byte. It reads no code of a scan's data. The browser is then handed a copy of what its
+  decode reads: every segment in the file's order but the APPns that are neither a JFIF's APP0 nor an Adobe APP14, and
+  the comments, so an Exif orientation turns no picture and an ICC profile converts none. Nothing after its EOI is
+  handed over, such as a phone's second picture, and a file cut short is ended with an EOI. It decodes through
+  `createImageBitmap` with no colour conversion, and its pixels are read back through a `VideoFrame`, never a 2D canvas,
+  whose pixels some browsers alter against fingerprinting. What differs from the native leg:
+  - **A fault inside a scan's coded data** (`Data` natively) is the browser's to draw or to refuse, as `Data` at no byte
+    (`at()` is -1), since no browser says which.
+  - **With `partial`, a cut file's picture** is the browser's: libjpeg-turbo's but for the pixels of the one MCU the
+    file breaks off in, a pixel about it with them, which a build with its assembly draws otherwise. `isPartial()` is
+    true wherever the file's end is missing, though only what follows the last scan's data may be. A cut file the
+    browser refuses, as Chrome does a sequential one of several scans, is `Truncated` at its length.
+  - **`Limit`** counts the picture as the page reads it back, 4 bytes for each pixel, and the image's own samples, at
+    the frame header and before the browser is asked. What the browser allocates to decode it is its own, and is not
+    counted.
+  - **`Unsupported`, at no byte,** where the page has no `createImageBitmap` or no `VideoFrame`, as under node, or where
+    a frame's pixels cannot be read: Chrome and Edge have both since 94, Firefox since 130 and Safari since 16.4.
 - **Refused:** what its header read refuses, then, each at its byte and naming no chunk:
 
   | kind | when |
@@ -524,7 +546,8 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded. 2,964 cases on each leg. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded: 3,857 cases on each leg. On the web its page's cases, 879, are run headless in each browser
+`tools/browsers.mjs` finds, the pinned Firefox and Chrome for Testing on CI. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -562,11 +585,11 @@ each other's:
   numbering, what is passed over, each refusal above at its byte, the two stricter places with glTF-Validator's own
   `invalid_image_data.jpg`, its `cyan.jpg` to its frame header read as the validator reads it, the same files read as
   any format, and every single-bit flip and every cut of a header read or refused with no trap.
-- **JPEG decoding** (`tests/src/jpegdecode.kama`), on the 99 fixtures of `tests/fixtures/jpeg/`, which
+- **JPEG decoding** (`tests/src/jpegdecode.kama`), on the 104 fixtures of `tests/fixtures/jpeg/`, which
   `tools/reference/jpeg.sh` writes with libjpeg-turbo 3.2.2's `cjpeg` from images `craft-jpeg.mjs` draws, or derives
-  from another by editing its markers and scans (`derive-jpeg.mjs`), each answered at its first poll natively, and on
-  the web every one refused as `Unsupported`:
-  - 73 sound ones, the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their
+  from another by editing its markers and scans (`derive-jpeg.mjs`), each answered at its first poll natively, and
+  under node, with no browser to ask, by the web's check, which refuses the damaged ones and passes the rest:
+  - 78 sound ones, the colour model's every branch among them, held to libjpeg-turbo's size, format and samples (their
     CRC-32) as `expected-jpeg.c` decodes them, with `keepGrey` to its grey samples where it is one component, with
     `partial` the same and not partial, and `Taken` at the next poll;
   - every cut of each, from its first scan's first data byte: with `partial`, libjpeg-turbo's picture and whether any
@@ -574,9 +597,29 @@ each other's:
     without it `Truncated` at the cut; and every cut before that byte refused alike with `partial` and without;
   - 26 damaged ones, refused as the kind libjpeg-turbo's first warning or refusal gives and at the byte its edit put the fault,
     with `keepGrey`, with `partial` and with `partial` a byte short; the one that is only cut gives its picture there;
-  - what may not follow a scan, nine cases, each refused at its byte with `partial` and without;
+  - what may not follow a scan, each refused at its byte with `partial` and without, and what is read past there, the
+    picture whole;
   - the limit each kind of file needs, worked out by hand, decoded within and refused a byte under, and a frame header
     of 65,500 by 65,500 refused within the default limit, each as `Limit` at the frame header.
+- **JPEG's check on the web:** node's answer to every single-bit flip of every fixture, 772,432 of them, held to the
+  native decoder's (`tools/web-check.mjs`): what the native decoder reads is passed, and what it refuses is refused
+  alike, but for a fault in a scan's coded data.
+- **JPEG on a page** (`tests/src/page_web.kama`, `imagetests --page`), decoded by its browser, in a debug build and a
+  release build:
+  - every sound fixture libjpeg-turbo's byte for byte, plain, with `keepGrey` and with `partial`, an Exif orientation
+    and an ICC profile among them;
+  - every damaged one refused by the check at once, or, its fault inside a scan's coded data, drawn or refused as
+    `Data`;
+  - 128 cuts of 13 fixtures, with `partial`, held to libjpeg-turbo's pictures pixel by pixel
+    (`tests/fixtures/jpeg-pictures/`, by `jpeg-pictures.mjs`, which the native leg is held to exactly) but for one MCU
+    and a pixel about it;
+  - a picture 32,769 across and one as far down, past the longest side Chromium makes a `VideoFrame` of;
+  - how many bytes the browser is handed of a plain file, one cut short, one with a second file after it, and ones with
+    a comment and an APP5, an Exif orientation or an ICC profile;
+  - a browser unlike these (`tests/js/imagetests.js`): one with no `VideoFrame` or no `createImageBitmap`, one that
+    refuses a file, gives a picture of another size, makes no frame, copies none, or gives its samples in each order a
+    frame may have;
+  - every bitmap and frame closed, and no picture held once its request is dropped, answered or not.
 - **WebP's header read** (`tests/src/webp.kama`, on WebPs built chunk by chunk): each fact, the ICC profile, an
   animation's frames, what is passed over, each refusal above at its byte and chunk, the stricter place, glTF-Validator's
   four WebP files and three libwebp's encoder made, read as Pillow reads them through libwebp's demuxer, the same files

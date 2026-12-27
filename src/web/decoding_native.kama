@@ -1,0 +1,11 @@
+file @compileFor(!ARCH_WASM32);
+// Natively a request is answered as it is made, so it never holds a decode under way: the shape of decoding_web.kama's,
+// never built.
+
+import { image::Image, image::ImageError };
+export { Decoding };
+
+type resource Decoding {
+    ctor none() { }
+    public const fn Optional<Result<Image, ImageError>> answer() { return Optional::None; }
+}

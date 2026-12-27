@@ -9,7 +9,7 @@
 // for the web's request loses nothing natively. On the web the browser's decoder answers it, a frame or more later.
 // The bytes are read only while the request is asked for, on every leg, so the file may be dropped at once.
 
-import { std::memory::replace, Image, ImageError, ImageErrorKind };
+import { std::memory::replace, Image, ImageError, ImageErrorKind, image::web::Decoding };
 
 export { DecodeRequest, DecodeStatus };
 
@@ -18,19 +18,41 @@ type enum DecodeStatus { Pending, Ready(Image image), Failed(ImageError error) }
 type resource DecodeRequest {
     Optional<Image> decoded = Optional::None;
     Optional<ImageError> refusal = Optional::None;
+    Optional<Decoding> decoding = Optional::None;
 
-    // A request answered as it is made: natively, every request.
+    // A request answered as it is made: natively, every request, and on the web one refused before the browser is asked.
     ctor answered(Result<Image, ImageError> result) {
         match (give result) {
             case Ok(value: img): { this.decoded = Optional::Some(value: give img); }
             case Err(error: e): { this.refusal = Optional::Some(value: e); }
         };
     }
+    // One the browser is answering, on the web alone. Dropped, it gives up the browser's picture, answered or not.
+    ctor asked(Decoding decoding) { this.decoding = Optional::Some(value: give decoding); }
     friend image::jpeg::request[answered];
+    friend image::jpeg::ask[answered, asked];
 
     // Pending until the decode has answered; then Ready once, handing the image over, or Failed with what refused the
     // file, at this poll and every one after it. A poll after Ready is Failed with `Taken`.
     public fn DecodeStatus poll() {
+        Optional<Result<Image, ImageError>> answer = Optional::None;
+        match (this.decoding) {
+            case Some(value: d): {
+                answer = d.answer();
+                if (answer.isNone()) { return DecodeStatus::Pending; }
+            }
+            case None: { }
+        };
+        match (give answer) {
+            case Some(value: r): {
+                this.decoding = Optional::None;
+                match (give r) {
+                    case Ok(value: img): { this.decoded = Optional::Some(value: give img); }
+                    case Err(error: e): { this.refusal = Optional::Some(value: e); }
+                };
+            }
+            case None: { }
+        };
         match (this.refusal) {
             case Some(value: e): { return DecodeStatus::Failed(error: e); }
             case None: { }

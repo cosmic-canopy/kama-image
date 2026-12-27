@@ -1,0 +1,55 @@
+file @compileFor(ARCH_WASM32);
+// A decode the browser is doing, as a request holds it (src/request.kama): the picture asked for, and what its image is
+// once it is here. Natively a request holds none (decoding_native.kama).
+
+import {
+    std::collections::FixedArray,
+    image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::ColorSpace,
+    Picture, PictureState,
+};
+export { Decoding };
+
+type resource Decoding {
+    Picture picture;
+    ColorSpace color;
+    AlphaMode alpha;
+    bool red;
+    int64 cutAt;
+
+    // `picture`, already asked for, an image of `colorSpace` and `alpha`, one channel with `grey`; and where its file was
+    // cut short, `cut` its length, else -1.
+    public ctor of(Picture picture, ColorSpace colorSpace, AlphaMode alpha, bool grey, int64 cut) {
+        this.picture = give picture;
+        this.color = colorSpace;
+        this.alpha = alpha;
+        this.red = grey;
+        this.cutAt = cut;
+    }
+
+    // None while the browser works. A file the browser refuses is `Data`, at no byte, since no browser says which; one
+    // cut short is `Truncated` where it ends, as it is without `partial`. A picture of a file cut short is partial,
+    // whatever it lacks, since no browser says that either.
+    public const fn Optional<Result<Image, ImageError>> answer() {
+        ImageErrorKind why = match (this.picture.state()) {
+            case Waiting: { return Optional::None; }
+            case Here: {
+                Result<Image, ImageError> made = Image.fromSamples8(width: this.picture.width(), height: this.picture.height(),
+                                                                    format: this.red ? PixelFormat::R8Unorm : PixelFormat::Rgba8Unorm,
+                                                                    alpha: this.alpha, colorSpace: this.color,
+                                                                    samples: this.picture.samples(red: this.red));
+                match (give made) {
+                    case Err(error: e): { return Optional::Some(value: Result::Err(error: e)); }
+                    case Ok(value: built): {
+                        Image img = give built;
+                        img.setPartial(partial: this.cutAt >= 0);
+                        return Optional::Some(value: Result::Ok(value: give img));
+                    }
+                };
+            }
+            case Refused: this.cutAt >= 0 ? ImageErrorKind::Truncated : ImageErrorKind::Data;
+            case Unreadable: ImageErrorKind::Unsupported;
+        };
+        int64 at = why == ImageErrorKind::Truncated ? this.cutAt : -1;
+        return Optional::Some(value: Result::Err(error: ImageError.make(kind: why, at: at, chunk: 0)));
+    }
+}

@@ -20,6 +20,9 @@
     "webp": { "visibility": "public" },
     "ktx2": { "visibility": "public" },
     "png": { "visibility": "public",
-             "modules": { "detail": { "visibility": ["png"] } } }
-  }
+             "modules": { "detail": { "visibility": ["png"] } } },
+    "web": { "visibility": "internal" }
+  },
+  "cincludes": ["csrc"],
+  "jsLibraries": ["js/imageseam.js"]
 }

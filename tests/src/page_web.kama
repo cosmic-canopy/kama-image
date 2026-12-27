@@ -1,0 +1,488 @@
+file @compileFor(ARCH_WASM32);
+// JPEG on a page, decoded by its browser (IMG-4, step 9; AGENTS.image.md § Decided, 9): `imagetests --page`, which the
+// gate runs in each pinned browser. node, with no browser to ask, runs every other case. A page cannot wait inside
+// `main`, so the cases are asked from an app's ticks, sixteen at a time, and each is held once its request answers:
+//
+//   every sound fixture     libjpeg-turbo's picture byte for byte, plain, kept grey and with `partial`, an Exif
+//                           orientation and an ICC profile among them
+//   every damaged one       refused by the check as under node, at once; and one whose fault is inside a scan's coded data
+//                           drawn, or refused as `Data` at no byte, whichever the browser does
+//   a sample of cuts        with `partial`, libjpeg-turbo's picture but for the one MCU its data ends in, which a build with
+//                           its assembly draws otherwise (RESEARCH.md § 7); a browser may refuse one of several scans, which
+//                           is then `Truncated` where the file ends
+//   a picture past 32,767   across and down, which Chromium makes no VideoFrame of, read in pieces
+//   browsers unlike these   js/imagetests.js's: none of what the seam needs, one that refuses, each order of a frame
+//   what a browser is handed  the file's bytes and no more: no Exif, ICC profile, comment or other metadata, nothing after
+//                           its EOI, and an EOI put after a file cut short
+//   what is held            every bitmap and frame closed, and no picture held once its request is dropped, answered or not
+
+import {
+    core::println, std::fs::readFile, std::io::IoError, std::app::App, std::app::Lifecycle, std::app::Pace,
+    std::app::run as runApp, std::app::quit,
+    std::collections::DynamicArray, std::digest::crc32::crc32,
+    image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::DecodeOptions,
+    image::DecodeRequest, image::DecodeStatus, image::jpeg::request,
+    Run, Table, fillExpectedJpeg, fillCuts, CutPicture, picture, apart, asExpected, asHeaded, kindOf, inCodedData,
+};
+export { pageCases };
+
+extern "imagetests.h";
+extern fn void imagetests_browser(int32 mode);
+extern fn int32 imagetests_count(int32 what);
+
+// What a case is held to:
+//   Exact     the picture whose samples' CRC-32 is its `crc`
+//   Sheet     the picture at `row` of `sheet`, but for a box of `across` by `down`
+//   Drawn     a picture of its header's size
+//   Order     the samples a stand-in frame of `browser`'s order holds
+//   Refused   refused, as its `kind` at its `at`
+type enum Want { Exact, Sheet, Drawn, Order, Refused }
+
+// What is made of a case's file, whole or cut: nothing; the file followed by itself, as a phone's holds a second picture
+// after its first; or a comment and an APP5 put after its SOI.
+type enum Shape { Plain, Twice, Noted }
+
+type resource Case {
+    string label;
+    string path;
+    isize length = -1;          // the file cut to it, -1 for whole
+    Shape shape = Shape::Plain;
+    int32 handed = -1;          // the bytes the browser is handed, -1 for any
+    DecodeOptions options;
+    int32 browser = 0;          // js/imagetests.js's
+    Want want;
+    bool orRefused = false;     // or refused, as `kind` at `at`
+    bool part = false;          // its picture partial
+    bool atOnce = false;        // answered at the first poll, before any browser is asked
+    isize width = 0;
+    isize height = 0;
+    PixelFormat format = PixelFormat::Rgba8Unorm;
+    uint32 crc = 0;
+    string sheet = "";
+    isize row = 0;
+    isize across = 0;
+    isize down = 0;
+    ImageErrorKind kind = ImageErrorKind::Data;
+    int64 at = -1;
+
+    ctor of(string label, string path, DecodeOptions options, Want want) {
+        this.label = give label;
+        this.path = give path;
+        this.options = options;
+        this.want = want;
+    }
+    ctor refused(string label, string path, DecodeOptions options, ImageErrorKind kind, int64 at) {
+        this.label = give label;
+        this.path = give path;
+        this.options = options;
+        this.want = Want::Refused;
+        this.kind = kind;
+        this.at = at;
+    }
+    friend Page[...];
+    friend samples[...];
+    friend headed[...];
+    friend onSheet[...];
+    friend fileOf[...];
+}
+
+fn DecodeOptions asked(bool grey, bool partial) {
+    DecodeOptions o = DecodeOptions.defaults();
+    o.keepGrey = grey;
+    o.partial = partial;
+    return o;
+}
+
+// A case's file, cut to its length, in its shape.
+fn DynamicArray<uint8> fileOf(const ref Case c) {
+    Result<DynamicArray<uint8>, IoError> read = readFile(path: c.path);
+    DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: _): DynamicArray.empty(); };
+    isize size = c.length < 0 || c.length >= file.length() ? file.length() : c.length;
+    DynamicArray<uint8> made = DynamicArray.empty();
+    if (c.shape == Shape::Noted && size > 2) {
+        InlineArray<uint8>#(14) notes = [0xFF, 0xD8, 0xFF, 0xFE, 0, 4, 0x68, 0x69, 0xFF, 0xE5, 0, 4, 1, 2];
+        made.addAll(items: notes.view());
+        made.addAll(items: file.slice(from: 2, count: size - 2));
+        return give made;
+    }
+    made.addAll(items: file.slice(from: 0, count: size));
+    if (c.shape == Shape::Twice) { made.addAll(items: file.slice(from: 0, count: size)); }
+    return give made;
+}
+
+// `img` held to `c`, whose stand-in frame holds the bytes 0, 1, 2 … in its own order: "" where it is what `c` wants.
+fn string samples(const ref Case c, const ref Image img) {
+    isize wide = img.width();
+    isize high = img.height();
+    if (wide != c.width || high != c.height) { return "a picture of ${wide}x${high}"; }
+    bool one = c.options.keepGrey;
+    bool swapped = c.browser == 10 || c.browser == 11;
+    bool solid = c.browser == 9 || c.browser == 11;
+    string why = "";
+    borrow img.samples8() as got {
+        for (isize i = 0; i < wide * high && why.isEmpty(); i = i + 1) {
+            uint8 first = truncate<uint8>(4 * i);
+            uint8 red = swapped ? first + 2 : first;
+            if (one) {
+                uint8 is = got[i];
+                if (is != red) { why = "pixel ${i} is ${is}, where its red is ${red}"; }
+                continue;
+            }
+            uint8 blue = swapped ? first : first + 2;
+            uint8 alpha = solid ? 255 : first + 3;
+            if (got[4 * i] != red || got[4 * i + 1] != first + 1 || got[4 * i + 2] != blue || got[4 * i + 3] != alpha) {
+                why = "pixel ${i} is not ${red}, its green, ${blue} and ${alpha}";
+            }
+        }
+    }
+    return give why;
+}
+
+// One case's request, on its way.
+type resource Flight {
+    DecodeRequest asking;
+    isize which;
+    int32 ticks = 0;
+
+    ctor of(DecodeRequest asking, isize which) {
+        this.asking = give asking;
+        this.which = which;
+    }
+    friend Page[...];
+}
+
+// How many ticks a case may take: a browser that has not answered in as many never will.
+comptime int32 PATIENCE = 1800;
+
+type resource Page implements App {
+    Run run;
+    DynamicArray<Case> cases = DynamicArray.empty();
+    DynamicArray<Flight> flights = DynamicArray.empty();
+    isize next = 0;
+    int32 browser = 0;
+    int32 stage = 0;            // the cases, then the requests dropped unanswered, then the count of what is held
+    int32 waited = 0;
+    int32 made = 0;
+    int32 framed = 0;
+
+    ctor of(Run run) {
+        this.run = give run;
+        this.fixtures();
+        this.cuts();
+        this.longs();
+        this.copies();
+        this.browsers();
+    }
+    friend pageCases[of];
+
+    // Every fixture's cases, from libjpeg-turbo's table.
+    fn void fixtures() {
+        Table t = Table.make();
+        fillExpectedJpeg(t: ref t);
+        for (isize i = 0; i < t.count(); i = i + 1) {
+            string name = t.nameAt(at: i);
+            if (t.damagedAt(at: i)) {
+                this.damaged(name: name, libjpeg: t.libjpegAt(at: i), fault: t.faultAt(at: i));
+                continue;
+            }
+            for (int32 how = 0; how < 3; how = how + 1) {
+                bool kept = how == 1 && t.greyedAt(at: i);
+                string said = how == 0 ? "" : (how == 1 ? ", keepGrey" : ", partial");
+                Case c = Case.of(label: "${name}${said}", path: "fixtures/jpeg/${name}", options: asked(grey: how == 1, partial: how == 2),
+                                 want: Want::Exact);
+                c.width = t.widthAt(at: i);
+                c.height = t.heightAt(at: i);
+                c.format = kept ? t.greyFormatAt(at: i) : t.formatAt(at: i);
+                c.crc = kept ? t.greyCrcAt(at: i) : t.crcAt(at: i);
+                this.cases.add(item: give c);
+            }
+        }
+    }
+
+    // A damaged fixture, without `partial` and with it. A fault its check finds is refused at once, as under node. One
+    // inside a scan's coded data is the browser's to draw, or to refuse as `Data` at no byte; and the one only cut, with
+    // `partial`, its to draw or to refuse as `Truncated`.
+    fn void damaged(const ref string name, const ref string libjpeg, int64 fault) {
+        Optional<ImageErrorKind> known = kindOf(libjpeg: libjpeg);
+        ImageErrorKind kind = match (known) { case Some(value: k): k; case None: ImageErrorKind::Samples; };
+        for (int32 how = 0; how < 2; how = how + 1) {
+            bool partial = how == 1;
+            string label = partial ? "${name}, partial" : copy name;
+            bool drawn = inCodedData(libjpeg: libjpeg);
+            bool cut = partial && libjpeg == "JWRN_JPEG_EOF";
+            Case c = Case.refused(label: give label, path: "fixtures/jpeg/${name}", options: asked(grey: false, partial: partial), kind: kind,
+                                  at: drawn ? -1 : fault);
+            c.atOnce = !drawn && !cut;
+            if (drawn || cut) {
+                c.want = Want::Drawn;
+                c.orRefused = true;
+                c.part = cut;
+            }
+            this.cases.add(item: give c);
+        }
+    }
+
+    // The sample of cuts. One MCU of a fixture is 16 by 16 at 4:2:0, 16 by 8 at 4:2:2, 32 by 8 at 4:1:1 and 8 by 8 else,
+    // and its chroma, upsampled, reaches a pixel past it on each side.
+    fn void cuts() {
+        DynamicArray<CutPicture> all = DynamicArray.empty();
+        fillCuts(cuts: ref all);
+        foreach (const ref CutPicture p in all) {
+            string name = p.name();
+            isize cut = p.cut();
+            Case c = Case.of(label: "${name}, cut to ${cut} bytes, partial", path: "fixtures/jpeg/${name}",
+                             options: asked(grey: false, partial: true), want: Want::Sheet);
+            c.length = cut;
+            c.part = true;
+            c.sheet = name.substring(start: 0, end: name.length() - 4);
+            c.row = p.row();
+            c.across = 2 + (name.startsWith(prefix: "ycc411") ? 32 : (name.startsWith(prefix: "ycc42") ? 16 : 8));
+            c.down = 2 + (name.startsWith(prefix: "ycc420") ? 16 : 8);
+            c.orRefused = name.contains(substring: "sequential");
+            c.kind = ImageErrorKind::Truncated;
+            c.at = cast<int64>(cut);
+            this.cases.add(item: give c);
+        }
+    }
+
+    fn void longs() {
+        InlineArray<string>#(2) sizes = ["32769x3", "3x32769"];
+        foreach (const ref string size in sizes) {
+            Case c = Case.of(label: "long-${size}.jpg", path: "fixtures/jpeg-pictures/long-${size}.jpg",
+                             options: asked(grey: false, partial: false), want: Want::Sheet);
+            c.sheet = "long-${size}";
+            this.cases.add(item: give c);
+        }
+    }
+
+    // What the browser is handed of a file: its bytes and no more. An Exif segment is 36 of ycc420-33x29-exif6's 1,135
+    // bytes, and an ICC profile 482 of ycc420-33x29-icc's 1,581.
+    fn void handing(const ref string what, const ref string name, isize length, Shape shape, int32 handed) {
+        Case c = Case.of(label: "what the browser is handed of ${what}", path: "fixtures/jpeg/${name}",
+                         options: asked(grey: false, partial: length >= 0), want: Want::Drawn);
+        c.length = length;
+        c.part = length >= 0;
+        c.shape = shape;
+        c.handed = handed;
+        this.cases.add(item: give c);
+    }
+    fn void copies() {
+        this.handing(what: "a plain file", name: "grey-17x13.jpg", length: -1, shape: Shape::Plain, handed: 466);
+        this.handing(what: "a file cut short", name: "grey-17x13.jpg", length: 400, shape: Shape::Plain, handed: 402);
+        this.handing(what: "a file with another after it", name: "grey-17x13.jpg", length: -1, shape: Shape::Twice, handed: 466);
+        this.handing(what: "a file with a comment and an APP5", name: "grey-17x13.jpg", length: -1, shape: Shape::Noted, handed: 466);
+        this.handing(what: "a file with an Exif orientation", name: "ycc420-33x29-exif6.jpg", length: -1, shape: Shape::Plain, handed: 1099);
+        this.handing(what: "a file with an ICC profile", name: "ycc420-33x29-icc.jpg", length: -1, shape: Shape::Plain, handed: 1099);
+    }
+
+    // A browser that is not this one, on one small file (js/imagetests.js).
+    fn void stand(int32 browser, const ref string what, bool grey, isize length, bool atOnce, ImageErrorKind kind, int64 at) {
+        Case c = Case.refused(label: "a browser ${what}", path: "fixtures/jpeg/grey-17x13.jpg", options: asked(grey: grey, partial: length >= 0),
+                              kind: kind, at: at);
+        c.browser = browser;
+        c.length = length;
+        c.atOnce = atOnce;
+        this.cases.add(item: give c);
+    }
+    fn void order(int32 browser, const ref string name, bool grey) {
+        string how = grey ? ", kept grey" : "";
+        Case c = Case.of(label: "a frame of ${name}${how}", path: "fixtures/jpeg/grey-17x13.jpg", options: asked(grey: grey, partial: false),
+                         want: Want::Order);
+        c.browser = browser;
+        c.width = 17;
+        c.height = 13;
+        this.cases.add(item: give c);
+    }
+    fn void browsers() {
+        this.stand(browser: 1, what: "with no VideoFrame", grey: false, length: -1, atOnce: true, kind: ImageErrorKind::Unsupported, at: -1);
+        this.stand(browser: 2, what: "with no createImageBitmap", grey: false, length: -1, atOnce: true, kind: ImageErrorKind::Unsupported, at: -1);
+        this.stand(browser: 3, what: "that refuses a file", grey: false, length: -1, atOnce: false, kind: ImageErrorKind::Data, at: -1);
+        this.stand(browser: 3, what: "that refuses a file cut short", grey: false, length: 400, atOnce: false, kind: ImageErrorKind::Truncated, at: 400);
+        this.stand(browser: 4, what: "whose picture is another size", grey: false, length: -1, atOnce: false, kind: ImageErrorKind::Data, at: -1);
+        this.stand(browser: 5, what: "that makes no frame", grey: false, length: -1, atOnce: false, kind: ImageErrorKind::Unsupported, at: -1);
+        this.stand(browser: 6, what: "whose frame's copy fails", grey: false, length: -1, atOnce: false, kind: ImageErrorKind::Unsupported, at: -1);
+        this.stand(browser: 7, what: "whose frame is NV12", grey: false, length: 400, atOnce: false, kind: ImageErrorKind::Unsupported, at: -1);
+        this.order(browser: 8, name: "RGBA", grey: false);
+        this.order(browser: 9, name: "RGBX", grey: false);
+        this.order(browser: 10, name: "BGRA", grey: false);
+        this.order(browser: 11, name: "BGRX", grey: false);
+        this.order(browser: 11, name: "BGRX", grey: true);
+    }
+
+    // "" where the answer is what its case wants.
+    const fn string held(const ref Case c, const ref Result<Image, ImageError> got) {
+        return match (got) {
+            case Err(error: e): {
+                string msg = e.message();
+                int64 at = e.at();
+                bool may = c.want == Want::Refused || c.orRefused;
+                string kind = c.kind.name();
+                int64 named = c.at;
+                := may && e.kind() == c.kind && at == named ? ""
+                   : "refused (${msg}, at ${at})" + (may ? ", not as ${kind} at ${named}" : "");
+            }
+            case Ok(value: img): {
+                if (img.isPartial() != c.part) { return c.part ? "not partial, its file cut short" : "partial, its file whole"; }
+                := match (c.want) {
+                    case Refused: "drawn";
+                    case Exact: headed(c: c, img: img);
+                    case Order: samples(c: c, img: img);
+                    case Drawn: headed(c: c, img: img);
+                    case Sheet: onSheet(c: c, img: img);
+                };
+            }
+        };
+    }
+
+    // `c` asked, and its first answer: at once where no browser is asked, and never where one is.
+    unsafe fn void ask(isize which) {
+        DynamicArray<uint8> file = fileOf(c: this.cases[which]);
+        DecodeRequest r = request(bytes: file.view(), options: this.cases[which].options);
+        bool atOnce = this.cases[which].atOnce;
+        DecodeStatus s = r.poll();
+        bool pending = match (s) { case Pending: true; case Ready(image: _): false; case Failed(error: _): false; };
+        if (pending == atOnce) {
+            string label = copy this.cases[which].label;
+            this.run.fail(name: "page: ${label}", why: pending ? "pending, where it is refused at once" : "answered before the browser was asked");
+            return;
+        }
+        int32 want = this.cases[which].handed;
+        if (want >= 0) {
+            int32 bytes = imagetests_count(what: 5);
+            string label = copy this.cases[which].label;
+            if (bytes == want) { this.run.pass(); } else { this.run.fail(name: "page: ${label}", why: "${bytes} bytes, not ${want}"); }
+        }
+        if (pending) { this.flights.add(item: Flight.of(asking: give r, which: which)); return; }
+        this.judge(which: which, s: give s);
+        this.again(which: which, r: ref r);
+    }
+
+    fn void judge(isize which, DecodeStatus s) {
+        Result<Image, ImageError> got = match (give s) {
+            case Ready(image: img): Result::Ok(value: give img);
+            case Failed(error: e): Result::Err(error: e);
+            case Pending: Result::Err(error: ImageError.make(kind: ImageErrorKind::Samples, at: -1, chunk: 0));
+        };
+        string why = this.held(c: this.cases[which], got: got);
+        string label = copy this.cases[which].label;
+        if (why.isEmpty()) { this.run.pass(); } else { this.run.fail(name: "page: ${label}", why: why); }
+    }
+
+    // A second poll: `Taken` after the image, and the same refusal after a refusal.
+    fn void again(isize which, ref DecodeRequest r) {
+        DecodeStatus s = r.poll();
+        ImageErrorKind kind = match (s) { case Failed(error: e): e.kind(); case Ready(image: _): ImageErrorKind::Samples; case Pending: ImageErrorKind::Samples; };
+        bool may = this.cases[which].want == Want::Refused || this.cases[which].orRefused;
+        bool taken = this.cases[which].want != Want::Refused && kind == ImageErrorKind::Taken;
+        if (taken || (may && kind == this.cases[which].kind)) { this.run.pass(); return; }
+        string label = copy this.cases[which].label;
+        string said = kind.name();
+        this.run.fail(name: "page: ${label}, polled again", why: "${said}");
+    }
+
+    // Sixteen on their way at a time, all of one browser's: the next is asked once every case before it has answered.
+    unsafe fn void cases16() {
+        while (this.next < this.cases.length() && this.flights.length() < 16) {
+            if (this.cases[this.next].browser != this.browser) {
+                if (this.flights.length() > 0) { return; }
+                this.browser = this.cases[this.next].browser;
+                imagetests_browser(mode: this.browser);
+            }
+            this.ask(which: this.next);
+            this.next = this.next + 1;
+        }
+    }
+
+    fn void answers() {
+        isize i = 0;
+        while (i < this.flights.length()) {
+            isize which = this.flights[i].which;
+            this.flights[i].ticks = this.flights[i].ticks + 1;
+            bool late = this.flights[i].ticks > PATIENCE;
+            DecodeStatus s = this.flights[i].asking.poll();
+            bool pending = match (s) { case Pending: true; case Ready(image: _): false; case Failed(error: _): false; };
+            if (pending && !late) { i = i + 1; continue; }
+            Flight done = this.flights.remove(index: i);
+            if (pending) {
+                string label = copy this.cases[which].label;
+                this.run.fail(name: "page: ${label}", why: "the browser never answered");
+                continue;
+            }
+            this.judge(which: which, s: give s);
+            this.again(which: which, r: ref done.asking);
+        }
+    }
+
+    // What is held, once `what` is `want`, or fails to be in as many ticks as a case may take: true once it is said.
+    unsafe fn bool settled(const ref string name, bool so, const ref string why) {
+        this.waited = this.waited + 1;
+        if (!so && this.waited < PATIENCE) { return false; }
+        if (so) { this.run.pass(); } else { this.run.fail(name: "page: ${name}", why: why); }
+        this.waited = 0;
+        this.stage = this.stage + 1;
+        return true;
+    }
+
+    public unsafe fn bool tick() {
+        if (this.stage == 0) {
+            this.answers();
+            this.cases16();
+            if (this.next < this.cases.length() || this.flights.length() > 0) { return true; }
+            this.stage = 1;
+            imagetests_browser(mode: 0);
+        }
+        int32 opened = imagetests_count(what: 0);
+        int32 closed = imagetests_count(what: 1);
+        int32 frames = imagetests_count(what: 2);
+        int32 shut = imagetests_count(what: 3);
+        int32 held = imagetests_count(what: 4);
+        string counts = "${opened} bitmaps, ${closed} closed; ${frames} frames, ${shut} closed; ${held} pictures held";
+        if (this.stage == 1) {
+            // every request before this one answered, and every one dropped
+            if (!this.settled(name: "every bitmap and frame closed, and no picture held", so: opened == closed && frames == shut && held == 0 && opened > 0 && frames > 0, why: counts)) {
+                return true;
+            }
+            this.made = opened;
+            this.framed = frames;
+            Case small = Case.of(label: "", path: "fixtures/jpeg/ycc420-64x48.jpg", options: asked(grey: false, partial: false), want: Want::Drawn);
+            DynamicArray<uint8> file = fileOf(c: small);
+            for (int32 k = 0; k < 8; k = k + 1) { DecodeRequest dropped = request(bytes: file.view(), options: asked(grey: false, partial: false)); }
+            return true;
+        }
+        if (this.stage == 2) {
+            // eight requests dropped before the browser answered: each bitmap closed as it comes, and no frame made of one
+            this.settled(name: "a request dropped unanswered", so: opened == this.made + 8 && closed == opened && held == 0, why: counts);
+            return true;
+        }
+        if (frames == this.framed) { this.run.pass(); }
+        else { this.run.fail(name: "page: a request dropped unanswered, no frame made of its picture", why: counts); }
+        int32 n = this.run.count();
+        int32 f = this.run.failures();
+        println(s: "image tests: ${n} cases, ${f} failed");
+        quit(code: f == 0 ? 0 : 1);
+        return false;
+    }
+    public fn void lifecycle(Lifecycle event) { }
+}
+
+// The picture its table's row gives, or with no row its header's: `c`'s file read again for its header.
+fn string headed(const ref Case c, const ref Image img) {
+    string why = c.want == Want::Exact ? asExpected(img: img, width: c.width, height: c.height, format: c.format, crc: c.crc) : "";
+    if (!why.isEmpty()) { return give why; }
+    return asHeaded(img: img, file: fileOf(c: c));
+}
+
+fn string onSheet(const ref Case c, const ref Image img) {
+    Optional<Image> sheet = picture(name: c.sheet);
+    return match (sheet) {
+        case Some(value: s): apart(got: img, sheet: s, from: c.row * img.height(), across: c.across, down: c.down);
+        case None: "its sheet cannot be read";
+    };
+}
+
+unsafe fn uint8 pageCases(Run run) {
+    imagetests_browser(mode: 0);
+    Owned<App> app = new Page.of(run: give run);
+    runApp(app: give app, pace: Pace::EveryRefresh);
+    return 0;
+}

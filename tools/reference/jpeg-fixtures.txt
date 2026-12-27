@@ -1,4 +1,4 @@
-# The JPEG fixtures tools/reference/jpeg.sh writes (ROADMAP_DETAIL.md § IMG-4): a line each, its name, the source image
+# The JPEG fixtures tools/reference/jpeg.sh writes (IMG-4): a line each, its name, the source image
 # craft-jpeg.mjs draws, and the options libjpeg-turbo's cjpeg writes it with, or a fixture above and the edit
 # derive-jpeg.mjs makes to it. A fixture is added here and the script run again, never written by hand.
 #
@@ -149,3 +149,7 @@ damaged-grey-33x29-q30-dht-257 grey-33x29-q30.jpg dht-257
 grey-33x29-restart2B-rows-past grey-33x29-restart2B.jpg height@13
 ycc420-33x29-restart1-rows-past ycc420-33x29-restart1.jpg height@16
 grey-33x29-restart2B-rows-past-ff grey-33x29-restart2B.jpg pad-ff@0.8:5,height@13
+# and what the web leaves out of the copy a browser is handed, since it would turn or convert the picture by it: an Exif
+# orientation, and an ICC profile
+ycc420-33x29-exif6            ycc420-33x29.jpg    exif-6
+ycc420-33x29-icc              ycc420-33x29.jpg    icc

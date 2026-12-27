@@ -186,6 +186,12 @@ fn void fillExpectedJpeg(ref Table t) {
     t.decoded(name: "ycc420-33x20-progressive.jpg", width: 33, height: 20, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 2203601770ui32);
     t.cut(name: "ycc420-33x20-progressive.jpg", from: 245, crc: 2964819040ui32);
     t.flips(name: "ycc420-33x20-progressive.jpg", crc: 3955718859ui32);
+    t.decoded(name: "ycc420-33x29-exif6.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 899126106ui32);
+    t.cut(name: "ycc420-33x29-exif6.jpg", from: 659, crc: 4142227469ui32);
+    t.flips(name: "ycc420-33x29-exif6.jpg", crc: 1454312042ui32);
+    t.decoded(name: "ycc420-33x29-icc.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 899126106ui32);
+    t.cut(name: "ycc420-33x29-icc.jpg", from: 1105, crc: 4142227469ui32);
+    t.flips(name: "ycc420-33x29-icc.jpg", crc: 1977093896ui32);
     t.decoded(name: "ycc420-33x29.jpg", width: 33, height: 29, format: PixelFormat::Rgba8Unorm, alpha: AlphaMode::Opaque, crc: 899126106ui32);
     t.cut(name: "ycc420-33x29.jpg", from: 623, crc: 4142227469ui32);
     t.flips(name: "ycc420-33x29.jpg", crc: 4022834892ui32);

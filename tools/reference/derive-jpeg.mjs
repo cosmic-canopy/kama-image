@@ -11,6 +11,10 @@
 //   add-jfif-2   the same, its version 2.01, which libjpeg-turbo warns of (JWRN_JFIF_MAJOR) and reads as any
 //   adobe-0      an Adobe APP14 written after SOI, its transform 0 (no colour transform: RGB or CMYK)
 //   adobe-1      the same, its transform 1 (YCbCr)
+//   exif-6       an Exif APP1 written after SOI whose only field is an orientation of 6, a quarter turn, which libjpeg-turbo
+//                passes over and a browser applies
+//   icc          an ICC profile's APP2 written after SOI, of wide primaries and a linear curve (pngfile.mjs), which
+//                libjpeg-turbo passes over and a browser may convert by
 //   renumber     the frame's components and the scan's numbered 4, 5 and 6, which name no colour model
 //   fill-rst     two fill bytes 0xFF before each of the first scan's restart markers, as B.1.1.2 allows before any
 //                marker, which libjpeg-turbo reads past with no warning (next_marker, jpeg_fill_bit_buffer)
@@ -92,6 +96,7 @@
 //                no standard tables for (jinit_phuff_decoder), has no table for its first scan's first component
 //                (JERR_NO_HUFF_TABLE), named at that component's table selectors in the scan's header
 import fs from 'node:fs';
+import { iccProfile } from './pngfile.mjs';
 
 const [input, output, edits] = process.argv.slice(2);
 const b = fs.readFileSync(input);
@@ -500,6 +505,11 @@ function first(code, data) {
 const JFIF = [0x4a, 0x46, 0x49, 0x46, 0x00, 1, 1, 0, 0, 1, 0, 1, 0, 0];
 const adobe = (transform) => [0x41, 0x64, 0x6f, 0x62, 0x65, 0, 100, 0, 0, 0, 0, transform];
 
+// An Exif block of one field in its first directory, big-endian: tag 0x0112, a SHORT, 1 of them, 6.
+const EXIF_6 = Buffer.from('Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0', 'latin1');
+// An ICC profile as its specification's Annex B.4 has a JPEG hold one, the first part of one.
+const ICC = Buffer.concat([Buffer.from('ICC_PROFILE\0\x01\x01', 'latin1'), iccProfile()]);
+
 // An Adobe APP14 with transform T before scan S's header (`S:T`), S past the first.
 function adobeBefore(arg) {
     const [scan, transform] = arg.split(':').map(Number);
@@ -574,7 +584,8 @@ function dqtAfterFirst(f) {
 
 const known = {
     'strip-dht': without(0xc4), 'strip-app0': without(0xe0), 'strip-app14': without(0xee),
-    'add-jfif': first(0xe0, JFIF), 'add-jfif-2': first(0xe0, JFIF.map((v, i) => (i === 5 ? 2 : v))), 'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
+    'add-jfif': first(0xe0, JFIF), 'add-jfif-2': first(0xe0, JFIF.map((v, i) => (i === 5 ? 2 : v))), 'exif-6': first(0xe1, EXIF_6), icc: first(0xe2, ICC),
+    'adobe-0': first(0xee, adobe(0)), 'adobe-1': first(0xee, adobe(1)), renumber,
     'fill-rst': fillRst, 'dqt-after-first': dqtAfterFirst, 'cut-scan': cutScan, 'eoi-in-scan': eoiInScan,
     'eoi-fill-in-scan': eoiFillInScan, 'rst-swap': rstSwap, 'adobe-2': adobeBogus, 'no-dht': noDht, overfull,
     'dht-257': dht257,

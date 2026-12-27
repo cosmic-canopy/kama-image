@@ -13,12 +13,12 @@ import {
     std::collections::DynamicArray,
     std::digest::crc32::crc32,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::DecodeOptions,
-    image::DecodeRequest, image::DecodeStatus,
-    image::jpeg::request,
-    Run, Table, fillExpectedJpeg, formatName, alphaName,
+    image::ColorSpace, image::DecodeRequest, image::DecodeStatus,
+    image::jpeg::request, image::jpeg::readHeader, image::jpeg::JpegHeader,
+    Run, Table, fillExpectedJpeg, fillCuts, CutPicture, picture, apart, formatName, alphaName,
 };
 
-export { jpegDecodeCases, printCuts, printFlips };
+export { jpegDecodeCases, printCuts, printFlips, asExpected, asHeaded, kindOf, inCodedData };
 
 @compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
 @compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }
@@ -26,7 +26,7 @@ export { jpegDecodeCases, printCuts, printFlips };
 // Under node, a file the web's check passed: no browser to ask, so `Unsupported`, at no byte.
 fn bool passedCheck(ImageError e) { return e.kind() == ImageErrorKind::Unsupported && e.at() == -1; }
 
-// The fixtures the decoder reaches, by the step that reached them (ROADMAP_DETAIL.md § IMG-4).
+// The fixtures the decoder reaches, by the step that reached them (AGENTS.image.md § Where things stand).
 fn bool reached(const ref string name) {
     // step 2, baseline grey: one block, blocks past the edge, other tables, optimized codes, 16-bit tables, and the
     // standard's tables where the file defines none
@@ -82,7 +82,9 @@ fn bool reached(const ref string name) {
            || name == "rgb444-17x13-jfif2.jpg"
            // step 9, a file of one scan holding more rows than its frame, past its last MCU's restart marker
            || name == "grey-33x29-restart2B-rows-past.jpg" || name == "ycc420-33x29-restart1-rows-past.jpg"
-           || name == "grey-33x29-restart2B-rows-past-ff.jpg";
+           || name == "grey-33x29-restart2B-rows-past-ff.jpg"
+           // and an Exif orientation and an ICC profile, which it passes over
+           || name == "ycc420-33x29-exif6.jpg" || name == "ycc420-33x29-icc.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -99,7 +101,7 @@ fn Result<Image, ImageError> firstAnswer(ref DecodeRequest r, ref bool pending) 
 }
 
 // "" when the image is the row's, else what differs.
-fn string sameAs(const ref Image img, isize width, isize height, PixelFormat format, uint32 crc) {
+fn string asExpected(const ref Image img, isize width, isize height, PixelFormat format, uint32 crc) {
     isize w = img.width();
     isize h = img.height();
     if (w != width || h != height) { return "size ${w}x${h}, libjpeg-turbo ${width}x${height}"; }
@@ -119,6 +121,20 @@ fn string sameAs(const ref Image img, isize width, isize height, PixelFormat for
     return "";
 }
 
+// "" where the image has the size and the colour space its file's header gives (image::jpeg::readHeader), else what differs.
+fn string asHeaded(const ref Image img, const ref DynamicArray<uint8> file) {
+    Result<JpegHeader, ImageError> hr = readHeader(bytes: file.view());
+    return match (hr) {
+        case Err(error: e): { string msg = e.message(); := "its header is refused (${msg})"; }
+        case Ok(value: h): {
+            ColorSpace got = img.colorSpace();
+            ColorSpace want = h.colorSpace();
+            if (img.width() != h.width() || img.height() != h.height()) { return "not its header's size"; }
+            := got.primaries == want.primaries && got.transfer == want.transfer ? "" : "not its header's colour space";
+        }
+    };
+}
+
 // One fixture asked with `options`, held to `width` by `height` of `format` whose samples' CRC-32 is `crc`.
 fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> file, const ref DecodeOptions options,
             const ref string how, isize width, isize height, PixelFormat format, uint32 crc) {
@@ -132,7 +148,8 @@ fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> fi
     match (give got) {
         case Ok(value: img): {
             if (!decodes) { run.fail(name: label, why: "decoded, where this leg refuses it as unsupported"); return; }
-            string why = sameAs(img: img, width: width, height: height, format: format, crc: crc);
+            string why = asExpected(img: img, width: width, height: height, format: format, crc: crc);
+            if (why.isEmpty()) { why = asHeaded(img: img, file: file); }
             if (why.isEmpty()) { run.pass(); } else { run.fail(name: label, why: why); }
         }
         case Err(error: e): {
@@ -504,12 +521,13 @@ fn void limitOne(ref Run run, const ref string name, bool grey, int64 native, in
 }
 
 // Fixture `name` with its frame header's height and width made 65,500, the most libjpeg-turbo reads (JPEG_MAX_DIMENSION),
-// asked within the default limit.
+// asked within the default limit; and on the web, whose memory is counted in 32 bits, within none.
 fn void vast(ref Run run, const ref string name) {
     DynamicArray<uint8> file = fixture(name: name);
     isize at = frameAt(file: file) + 5;
     for (isize k = 0; k < 4; k = k + 2) { file[at + k] = 0xFF; file[at + k + 1] = 0xDC; }
     string why = atLimit(file: file, grey: false, most: DecodeOptions.defaults().limits.maxBytes, fits: false);
+    if (why.isEmpty() && onWeb()) { why = atLimit(file: file, grey: false, most: 9223372036854775807, fits: false); }
     if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name} made 65,500 by 65,500", why: why); }
 }
 
@@ -531,6 +549,40 @@ fn void limitCases(ref Run run) {
     vast(run: ref run, name: "grey-17x13.jpg");
     vast(run: ref run, name: "ycc420-33x29.jpg");
     vast(run: ref run, name: "ycc420-33x29-progressive.jpg");
+}
+
+// The pictures a page's cases are held to (page_web.kama), held here first: each cut of the sample, and each picture past
+// 32,767 across or down, the decoder's pixel for pixel. Under node the check passes each.
+fn void pictureCases(ref Run run, const ref DecodeOptions partial, const ref DecodeOptions plain) {
+    DynamicArray<CutPicture> cuts = DynamicArray.empty();
+    fillCuts(cuts: ref cuts);
+    foreach (const ref CutPicture p in cuts) {
+        string name = p.name();
+        isize cut = p.cut();
+        DynamicArray<uint8> file = fixture(name: name);
+        Result<Image, ImageError> r = askCut(file: file, length: cut, options: partial);
+        drawnAs(run: ref run, name: "${name}, cut to ${cut} bytes", got: r, sheet: name.substring(start: 0, end: name.length() - 4), row: p.row());
+    }
+    InlineArray<string>#(2) sizes = ["32769x3", "3x32769"];
+    foreach (const ref string size in sizes) {
+        Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg-pictures/long-${size}.jpg");
+        DynamicArray<uint8> file = match (give read) { case Ok(value: b): give b; case Err(error: _): DynamicArray.empty(); };
+        Result<Image, ImageError> r = askCut(file: file, length: file.length(), options: plain);
+        drawnAs(run: ref run, name: "long-${size}.jpg", got: r, sheet: "long-${size}", row: 0);
+    }
+}
+fn void drawnAs(ref Run run, const ref string name, const ref Result<Image, ImageError> got, const ref string sheet, isize row) {
+    string why = match (got) {
+        case Err(error: e): { string msg = e.message(); := onWeb() && passedCheck(e: e) ? "" : "refused (${msg})"; }
+        case Ok(value: img): {
+            Optional<Image> s = picture(name: sheet);
+            := match (s) {
+                case Some(value: all): apart(got: img, sheet: all, from: row * img.height(), across: 0, down: 0);
+                case None: "its sheet cannot be read";
+            };
+        }
+    };
+    if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, against its sheet", why: why); }
 }
 
 fn void jpegDecodeCases(ref Run run) {
@@ -587,12 +639,13 @@ fn void jpegDecodeCases(ref Run run) {
         }
     }
     limitCases(run: ref run);
+    pictureCases(run: ref run, partial: partial, plain: plain);
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 76) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 76 named are fixtures"); }
+    if (reachedCount == 78) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 78 named are fixtures"); }
     // and each has its cuts held
-    if (cutCount == 76) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures whose cuts are held", why: "${cutCount} of the 76 the decoder reaches"); }
+    if (cutCount == 78) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures whose cuts are held", why: "${cutCount} of the 78 the decoder reaches"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
     if (damagedCount == 26) { run.pass(); }
     else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 26 jpeg-fixtures.txt lists"); }

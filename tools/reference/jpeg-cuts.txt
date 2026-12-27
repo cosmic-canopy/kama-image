@@ -1,0 +1,17 @@
+# The cuts whose pictures the page's cases hold (tools/reference/jpeg.sh, tests/src/page_web.kama): a line each, the
+# fixture and the lengths it is cut to. Each fixture's first two and last three, three between them, and up to two at which
+# Chrome 157 and Firefox 160 drew otherwise than libjpeg-turbo does without its assembly (measured 2026-12-26, RESEARCH.md
+# § 7), inside the one MCU its data ends in.
+grey-17x13.jpg 328 329 363 378 397 432 441 463 464 465
+grey-33x29-restart2B.jpg 334 335 444 448 477 561 675 785 786 787
+ycc444-33x29-q90.jpg 623 624 877 956 1288 1621 1821 1950 1951 1952
+ycc420-33x29.jpg 623 624 723 742 861 980 1035 1096 1097 1098
+ycc422-33x29.jpg 623 624 761 771 918 1066 1106 1210 1211 1212
+ycc411-33x29.jpg 623 624 751 753 878 1006 1051 1130 1131 1132
+rgb444-17x13.jpg 336 337 437 478 539 640 730 738 739 740
+grey-33x29-progressive.jpg 140 141 287 310 348 434 580 724 725 726
+ycc420-64x48-progressive.jpg 246 247 515 523 583 919 1256 1589 1590 1591
+ycc420-33x29-progressive-restart.jpg 252 253 483 713 944 1171 1172 1173
+ycc444-33x29-first-ac.jpg 246 247 354 462 534 561 570 675 676 677
+ycc420-33x29-sequential-each.jpg 403 404 505 581 758 936 1028 1110 1111 1112
+ycc444-33x29-sequential-scans.jpg 403 404 660 917 1046 1174 1319 1428 1429 1430
