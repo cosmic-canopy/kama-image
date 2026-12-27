@@ -3,12 +3,17 @@ file @compileFor(ARCH_WASM32);
 // holds what its decode reads and nothing else.
 
 import {
-    std::collections::ConstView,
-    image::ImageError, image::DecodeOptions, image::DecodeRequest, image::AlphaMode,
+    std::collections::ConstView, std::memory::Shared,
+    image::ImageError, image::DecodeOptions, image::DecodeRequest, image::AlphaMode, image::Workers,
     image::jpeg::detail::check as checkJpeg, image::jpeg::detail::Checked,
     image::web::Picture, image::web::Decoding,
 };
-export { ask };
+export { ask, askOn };
+
+// The browser decodes off the page's thread by itself, so workers are handed nothing.
+fn DecodeRequest askOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+    return ask(bytes: bytes, options: options);
+}
 
 fn DecodeRequest ask(ConstView<uint8> bytes, const ref DecodeOptions options) {
     Result<Checked, ImageError> r = checkJpeg(bytes: bytes, options: options);

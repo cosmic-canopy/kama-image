@@ -21,12 +21,14 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 - **JPEG decoding** (IMG-4, 2026-12-26): a decode request, the one shape of a decode on every leg; natively a decoder of
   sequential and progressive files, of one component or three, chroma subsampled at any whole factor, with restart
   intervals and block smoothing, libjpeg-turbo 3.2.2's samples byte for byte, those of a file that ends early too with
-  `partial`; and on the web the browser's, once the file is checked by the same reading of its markers.
+  `partial`; and on the web the browser's, once the file is checked by the same reading of its markers;
+- **decode jobs** (IMG-16, 2026-12-27): a JPEG's decode or a PNG's handed natively to threads of the program's own.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
 macOS and Linux with kama 0.9.1111, the floor, which CI builds, and on Linux with 0.9.1232 too. Published as 0.1.0
-(2026-12-06); the header reads come with 0.1.1, and JPEG's decode with 0.1.2.
+(2026-12-06); the header reads come with 0.1.1, and JPEG's decode
+and decode jobs with 0.1.3.
 
 ## Using it
 
@@ -59,6 +61,8 @@ Result<DynamicArray<uint8>, ImageError> png = encode(image: img, options: Encode
 - **A decode is strict.** A broken critical chunk, image data that does not decode to exactly the image, a bad
   Adler-32 and a truncated file are refused. An ancillary chunk that is broken, repeated or out of place is dropped,
   as libpng drops it. It is stricter than libpng in one place: a palette in a grey image, which libpng drops, is refused.
+- **No thread is started.** Natively a decode runs on the thread that asks for it, or on workers the program hands in
+  (§ Decode jobs).
 - **Nothing converts silently.** An image keeps the file's precision; a 16-bit PNG decodes to 16-bit samples.
 - **An image's samples are typed and handed out without a copy:** `bytes()` for every format, and `samples8()`,
   `samples16()` and `samplesF32()` for the format's own type.
@@ -115,8 +119,8 @@ byte's) and `chunk()` (the chunk's type as PNG stores it, a WebP chunk's the sam
 VP8X at byte 16".
 
 `ImageErrorKind` (`@nonExhaustive`): `Signature`, `Truncated`, `ChunkType`, `ChunkCrc`, `ChunkOrder`, `Header`,
-`Palette`, `Data`, `DataChecksum`, `Limit`, `Unsupported`, `Samples`, `Metadata` and `Taken` (a decode request polled
-after its image was handed over), each with `name()`.
+`Palette`, `Data`, `DataChecksum`, `Limit`, `Unsupported`, `Samples`, `Metadata`, `Taken` (a decode request polled
+after its image was handed over) and `NotRun` (a decode job its workers dropped unrun), each with `name()`.
 
 ## Decode requests
 
@@ -142,6 +146,34 @@ poll and every one after; a poll after `Ready` is `Failed` with `Taken`. Nativel
 made, and its first poll answers. On the web a file refused before the browser is asked is answered at the first poll too,
 and any other once the browser has decoded it, a frame or more later. A request dropped unanswered gives up the browser's
 picture.
+
+## Decode jobs
+
+Natively a decode takes its caller's thread, about 45 ms for a 2048 by 2048 JPEG on a desktop CPU. `requestOn` hands it to threads of the
+program's own instead, and answers through the same `DecodeRequest`:
+
+```kama
+import { image::Job, image::Workers, image::jpeg::requestOn };
+
+type resource Threads implements Workers {                      // the program's, over whatever threads it has
+    public fn void run(Owned<Job> job) { … }                    // to a free thread, which calls job.run() once
+}
+
+Shared<Threads> threads = new Threads.make();
+DecodeRequest r = requestOn(bytes: file.view(), options: DecodeOptions.defaults(), workers: copy threads);
+```
+
+- **`image::jpeg::requestOn` and `image::png::requestOn`** take what `request` takes and a `Shared<Workers>`. The job
+  holds a copy of the file and the options, so the file may be dropped at once, as with `request`.
+- **`Workers`** is a contract of one method, `run(job:)`, called on the thread that asks. **`Job`** is one of one, `run()`,
+  and `Sendable`: run once, on any thread. `Image`, `ImageError`, `DecodeOptions` and what they hold are `Sendable` too.
+- **`Pending` until a worker has run it,** then as any request: the same image, or the same refusal at the same byte. A
+  file is refused by its job, where `request` refuses it as it is asked for.
+- **A job dropped unrun is `Failed` with `NotRun`,** at that poll and every one after.
+- **A request dropped before its job begins gives up the decode:** the job, run, does nothing. One begun runs to its end.
+- **A request holds its workers until it is answered,** so a program may let go of them once it has asked.
+- **On the web no job is made.** The browser decodes a JPEG off the page's thread by itself, so `requestOn` is `request`,
+  and a PNG is decoded on the page as it is asked for, answered at the first poll. So a web build starts no thread.
 
 ## Decode options
 
@@ -546,7 +578,7 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded: 3,857 cases on each leg. On the web its page's cases, 879, are run headless in each browser
+fixtures embedded: 4,012 cases natively and 3,878 under node. On the web its page's cases, 879, are run headless in each browser
 `tools/browsers.mjs` finds, the pinned Firefox and Chrome for Testing on CI. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
@@ -601,6 +633,11 @@ each other's:
     picture whole;
   - the limit each kind of file needs, worked out by hand, decoded within and refused a byte under, and a frame header
     of 65,500 by 65,500 refused within the default limit, each as `Limit` at the frame header.
+- **Decode jobs** (`tests/src/workers.kama`), on workers that run nothing until a case says so: a JPEG and a PNG, grey
+  ones with `keepGrey`, one past its limit and a damaged one, each `Pending` until its job runs and then what the same
+  file gives alone, its bytes gone by then; a job dropped unrun; workers held while a request is pending and let go of
+  once it is answered; and 200 jobs whose requests are dropped, in under a quarter of the time 200 decodes take. Then
+  every JPEG fixture on four isolates at once (`threads_native.kama`). On the web no job is handed over.
 - **JPEG's check on the web:** node's answer to every single-bit flip of every fixture, 772,432 of them, held to the
   native decoder's (`tools/web-check.mjs`): what the native decoder reads is passed, and what it refuses is refused
   alike, but for a fault in a scan's coded data.

@@ -1,0 +1,17 @@
+// Work handed to threads of the program's own (AGENTS.image.md § Decided, 10). This package starts no thread: a format's
+// `requestOn` makes its decode a `Job` and hands it to the `Workers` it is given, which run it on whatever thread they
+// have. So one set of threads serves every package a program hands it to, and its size is the program's to say.
+
+import { std::memory::Owned };
+export { Job, Workers };
+
+// A piece of work, run once on any thread: it holds all it reads, and touches nothing it was not given. One dropped
+// instead is given up, and what waits on it hears so.
+type contract Job for resource implements Sendable { fn void run(); }
+
+// What runs jobs. A type of the program's implements it over threads of its own; a test's runs each when it is told to.
+type contract Workers for resource {
+    // `job` to be run when a thread is free, or dropped if none will be. Called on the thread that asks, so it should not
+    // wait for the job.
+    fn void run(Owned<Job> job);
+}

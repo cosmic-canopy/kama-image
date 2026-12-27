@@ -3,7 +3,7 @@
 
 export { DecodeOptions, DecodeLimits };
 
-type value DecodeLimits {
+type value DecodeLimits implements Sendable {
     // What a decode may allocate by the file, in all: the image's samples and everything it holds on the way, but for
     // its working tables, the same for any file and under 48 KB (the Rust `image` crate's default).
     public int64 maxBytes = 536870912;
@@ -16,7 +16,7 @@ type value DecodeLimits {
     public ctor defaults() { }
 }
 
-type value DecodeOptions {
+type value DecodeOptions implements Sendable {
     public DecodeLimits limits = DecodeLimits.defaults();
     // A grey image as one channel (`R8Unorm`, `R16Unorm`), and grey with alpha as two (`Rg8Unorm`, `Rg16Unorm`), for
     // height maps and masks. Otherwise every image expands to four channels.

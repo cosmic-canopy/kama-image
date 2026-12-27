@@ -1,0 +1,57 @@
+file @compileFor(!ARCH_WASM32);
+// Decode jobs run on threads (workers.kama), native alone, since a `spawn` anywhere makes a web build threaded: each
+// fixture asked of four isolates at once and polled until it answers, held to what it gives decoded where it is asked for.
+
+import {
+    std::collections::DynamicArray, std::memory::Owned, std::memory::Shared, std::fs::readDir, std::io::IoError,
+    std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::Undelivered,
+    std::time::sleep, std::time::Duration,
+    image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::jpeg::request, image::jpeg::requestOn,
+    Run, answerOf, fixture,
+};
+export { threadCases };
+
+fn void work(Receiver<Owned<Job>> jobs) {
+    while (true) {
+        Optional<Owned<Job>> next = jobs.recv();
+        match (give next) { case Some(value: j): { j.run(); } case None: { return; } };
+    }
+}
+
+type resource Four implements Workers {
+    DynamicArray<Isolate> threads = DynamicArray.empty();   // before the sender: fields drop in reverse, so the channel closes first
+    Sender<Owned<Job>> jobs;
+    public ctor start() {
+        Channel<Owned<Job>> ch = Channel.bounded(capacity: 1024);
+        for (int32 i = 0; i < 4; i = i + 1) {
+            Receiver<Owned<Job>> r = ch.receiver();
+            Isolate h = spawn work(jobs: give r);
+            this.threads.add(item: give h);
+        }
+        this.jobs = ch.sender();
+    }
+    public fn void run(Owned<Job> job) { Result<Unit, Undelivered<Owned<Job>>> sent = this.jobs.send(item: give job); }
+}
+
+fn void threadCases(ref Run run) {
+    Result<DynamicArray<string>, IoError> listed = readDir(path: "fixtures/jpeg");
+    DynamicArray<string> names = match (give listed) { case Ok(value: n): give n; case Err(error: _): { DynamicArray<string> none = DynamicArray.empty(); := give none; } };
+    DynamicArray<string> files = DynamicArray.empty();
+    foreach (const ref string n in names) { if (n.endsWith(suffix: ".jpg")) { files.add(item: "jpeg/${n}"); } }
+    if (files.length() < 100) { run.fail(name: "workers: the JPEG fixtures on four threads", why: "fewer than 100 found"); return; }
+    Shared<Four> four = new Four.start();
+    DynamicArray<DecodeRequest> asks = DynamicArray.empty();
+    foreach (const ref string n in files) {
+        DynamicArray<uint8> file = fixture(name: n);
+        asks.add(item: requestOn(bytes: file.view(), options: DecodeOptions.defaults(), workers: copy four));
+    }
+    for (isize i = 0; i < files.length(); i = i + 1) {
+        string got = answerOf(r: ref asks[i]);
+        for (int32 waited = 0; got == "pending" && waited < 20000; waited = waited + 1) { sleep(d: Duration.fromMillis(ms: 1)); got = answerOf(r: ref asks[i]); }
+        DynamicArray<uint8> file = fixture(name: files[i]);
+        DecodeRequest here = request(bytes: file.view(), options: DecodeOptions.defaults());
+        string want = answerOf(r: ref here);
+        string name = copy files[i];
+        if (got == want) { run.pass(); } else { run.fail(name: "workers: ${name} on four threads", why: "${got}, where ${want}"); }
+    }
+}

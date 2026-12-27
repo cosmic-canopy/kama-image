@@ -14,6 +14,10 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the web the browser decodes it, a frame or more later, with no Exif orientation or ICC profile applied, once kama has
   checked the file: a cut or malformed one is refused as natively, and only a fault inside the coded data is the
   browser's to draw or refuse (IMG-4).
+- `image::jpeg::requestOn` and `image::png::requestOn`, with the contracts `Workers` and `Job`: natively a decode handed to
+  threads of the program's own, answered through the same `DecodeRequest`, and on the web as before, with no thread
+  started. `ImageErrorKind::NotRun`, for a job dropped unrun. `Image`, `ImageError`, `DecodeOptions` and what they hold
+  are `Sendable` (IMG-16).
 
 ### Changed
 

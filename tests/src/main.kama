@@ -17,7 +17,7 @@ import {
     image::png::decode,
     Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, jpegSweep, fillExpectedJpeg, encodeCases, encodeColourCases, promiseCases,
     writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, printFlips, webpHeaderCases, ktx2HeaderCases,
-    pageCases,
+    pageCases, workerCases,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -315,6 +315,7 @@ fn uint8 main() {
     infoCases(run: ref run);
     jpegHeaderCases(run: ref run);
     jpegDecodeCases(run: ref run);
+    workerCases(run: ref run);
     webpHeaderCases(run: ref run);
     ktx2HeaderCases(run: ref run);
     int32 n = run.count();

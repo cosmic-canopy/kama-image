@@ -1,0 +1,182 @@
+// A decode handed to workers (SPEC.md § Decode jobs): `requestOn` gives its work to the `Workers` it is handed and
+// answers through the request `request` gives, Pending until a worker has run it. Each case hands it `Held`, workers that
+// run nothing until told to, so what is Pending and when is the case's to say. `threads_native.kama` runs the jobs on
+// isolates. On the web no job is made: the browser decodes a JPEG, which node has none to ask, and a PNG is decoded as
+// it is asked for.
+
+import {
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    std::memory::Owned, std::memory::Shared, std::digest::crc32::crc32,
+    std::time::Instant, std::time::monotonicNow,
+    image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::DecodeOptions, image::DecodeRequest,
+    image::DecodeStatus, image::Job, image::Workers,
+    image::jpeg::request, image::jpeg::requestOn, image::png::decode, image::png::requestOn as pngRequestOn,
+    Run, threadCases,
+};
+export { workerCases, answerOf, fixture };
+
+@compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
+@compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }
+
+// What a `Held` was told, kept where a case reads it after its workers are gone.
+type resource Kept {
+    int32 jobs = 0;
+    int32 ended = 0;
+    public default ctor make() { }
+    public fn void took() { this.jobs = this.jobs + 1; }
+    public fn void went() { this.ended = this.ended + 1; }
+    public const fn int64 handed() { return cast<int64>(this.jobs); }
+    public const fn int64 gone() { return cast<int64>(this.ended); }
+}
+
+// Workers that keep each job until a case runs it or drops it.
+type resource Held implements Workers {
+    DynamicArray<Owned<Job>> jobs = DynamicArray.empty();
+    Shared<Kept> kept;
+    public ctor of(Shared<Kept> kept) { this.kept = give kept; }
+    public fn void run(Owned<Job> job) { this.kept.took(); this.jobs.add(item: give job); }
+    public fn void runAll() { foreach (ref Owned<Job> j in this.jobs) { j.run(); } this.jobs.clear(); }
+    public fn void dropAll() { this.jobs.clear(); }
+    ~Held() { this.kept.went(); }
+}
+
+// A poll as words: "pending", a picture's size, format and CRC-32, or a refusal's kind and byte.
+fn string answerOf(ref DecodeRequest r) {
+    DecodeStatus s = r.poll();
+    return match (give s) {
+        case Pending: "pending";
+        case Failed(error: e): { string m = e.message(); := "refused: ${m}"; }
+        case Ready(image: i): {
+            isize w = i.width(); isize h = i.height(); isize c = i.format().channels();
+            uint32 crc = 0;
+            borrow i.bytes() as b { crc = crc32(bytes: b); }
+            := "${w}x${h}x${c} ${crc}";
+        }
+    };
+}
+
+fn DynamicArray<uint8> fixture(const ref string name) {
+    Result<DynamicArray<uint8>, IoError> got = readFile(path: "fixtures/${name}");
+    return match (give got) { case Ok(value: b): give b; case Err(error: _): { DynamicArray<uint8> none = DynamicArray.empty(); := give none; } };
+}
+
+fn void held(ref Run run, const ref string name, const ref string got, const ref string want) {
+    string label = "workers: ${name}";
+    if (got == want) { run.pass(); } else { run.fail(name: label, why: "${got}, where ${want}"); }
+}
+fn void counted(ref Run run, const ref string name, int64 got, int64 want) { held(run: ref run, name: name, got: "${got}", want: "${want}"); }
+
+fn DecodeRequest asked(bool png, ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+    return png ? pngRequestOn(bytes: bytes, options: options, workers: give workers)
+               : requestOn(bytes: bytes, options: options, workers: give workers);
+}
+
+// What the same file gives decoded where it is asked for.
+fn string alone(bool png, const ref DynamicArray<uint8> file, const ref DecodeOptions options) {
+    if (!png) { DecodeRequest r = request(bytes: file.view(), options: options); return answerOf(r: ref r); }
+    Result<Image, ImageError> got = decode(bytes: file.view(), options: options);
+    return match (give got) {
+        case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+        case Ok(value: i): {
+            isize w = i.width(); isize h = i.height(); isize c = i.format().channels();
+            uint32 crc = 0;
+            borrow i.bytes() as b { crc = crc32(bytes: b); }
+            := "${w}x${h}x${c} ${crc}";
+        }
+    };
+}
+
+// One file through workers: one job, natively Pending until it runs and then what the same file gives alone, though the
+// file's bytes are gone by then; on the web no job, and the answer at once.
+fn void one(ref Run run, bool png, const ref string name, const ref DecodeOptions options, const ref string how) {
+    string label = "${name}${how}";
+    DynamicArray<uint8> file = fixture(name: name);
+    string want = alone(png: png, file: file, options: options);
+    Shared<Kept> kept = new Kept.make();
+    Shared<Held> workers = new Held.of(kept: copy kept);
+    DecodeRequest r = asked(png: png, bytes: file.view(), options: options, workers: copy workers);
+    for (isize i = 0; i < file.length(); i = i + 1) { file[i] = 0; }
+    file.clear();
+    counted(run: ref run, name: "${label}, the jobs handed over", got: kept.handed(), want: onWeb() ? 0 : 1);
+    if (!onWeb()) {
+        held(run: ref run, name: "${label}, before its job has run", got: answerOf(r: ref r), want: "pending");
+        held(run: ref run, name: "${label}, asked again before", got: answerOf(r: ref r), want: "pending");
+        workers.runAll();
+    }
+    held(run: ref run, name: "${label}, run", got: answerOf(r: ref r), want: want);
+    string after = want.startsWith(prefix: "refused") ? copy want : "refused: taken";
+    held(run: ref run, name: "${label}, polled after its answer", got: answerOf(r: ref r), want: after);
+}
+
+// The ends a job or a request can come to besides an answer, which only a leg with workers has.
+fn void ends(ref Run run, bool png, const ref string name) {
+    DynamicArray<uint8> file = fixture(name: name);
+    DecodeOptions options = DecodeOptions.defaults();
+    Shared<Kept> kept = new Kept.make();
+    {
+        // dropped unrun, as workers that stop do: refused by name, at that poll and every one after
+        Shared<Held> workers = new Held.of(kept: copy kept);
+        DecodeRequest r = asked(png: png, bytes: file.view(), options: options, workers: copy workers);
+        workers.dropAll();
+        held(run: ref run, name: "${name}, its job dropped unrun", got: answerOf(r: ref r), want: "refused: not run");
+        held(run: ref run, name: "${name}, its job dropped unrun, asked again", got: answerOf(r: ref r), want: "refused: not run");
+    }
+    counted(run: ref run, name: "${name}, its workers gone once it is refused", got: kept.gone(), want: 1);
+    // a request holds its workers until it is answered, so a program may let go of them once it has asked
+    Shared<Held> workers = new Held.of(kept: copy kept);
+    DecodeRequest r = asked(png: png, bytes: file.view(), options: options, workers: copy workers);
+    Weak<Held> seen = workers.downgrade();
+    { Shared<Held> let = give workers; }
+    counted(run: ref run, name: "${name}, its workers held while it is pending", got: kept.gone(), want: 1);
+    Optional<Shared<Held>> back = seen.tryUpgrade();
+    match (give back) { case Some(value: w): { w.runAll(); } case None: { } };
+    counted(run: ref run, name: "${name}, its workers held until it is polled", got: kept.gone(), want: 1);
+    held(run: ref run, name: "${name}, its workers let go of by the program", got: answerOf(r: ref r), want: alone(png: png, file: file, options: options));
+    counted(run: ref run, name: "${name}, its workers let go of once it is answered", got: kept.gone(), want: 2);
+}
+
+// The least time, in nanoseconds, a round of `n` jobs takes to run, over 5 rounds, their requests dropped first or not.
+fn int64 took(bool png, const ref DynamicArray<uint8> file, bool dropped) {
+    int64 least = int64Max();
+    for (int32 round = 0; round < 5; round = round + 1) {
+        Shared<Kept> kept = new Kept.make();
+        Shared<Held> workers = new Held.of(kept: give kept);
+        DynamicArray<DecodeRequest> asks = DynamicArray.empty();
+        for (int32 i = 0; i < 200; i = i + 1) {
+            asks.add(item: asked(png: png, bytes: file.view(), options: DecodeOptions.defaults(), workers: copy workers));
+        }
+        if (dropped) { asks.clear(); }
+        Instant began = monotonicNow();
+        workers.runAll();
+        int64 ns = monotonicNow().since(earlier: began).asNanos();
+        if (ns < least) { least = ns; }
+    }
+    return least;
+}
+fn int64 int64Max() { return 9223372036854775807; }
+
+fn void workerCases(ref Run run) {
+    DecodeOptions plain = DecodeOptions.defaults();
+    DecodeOptions grey = DecodeOptions.defaults();
+    grey.keepGrey = true;
+    DecodeOptions small = DecodeOptions.defaults();
+    small.limits.maxBytes = 100;
+    one(run: ref run, png: false, name: "jpeg/ycc420-33x29.jpg", options: plain, how: "");
+    one(run: ref run, png: false, name: "jpeg/grey-33x29-q30.jpg", options: plain, how: "");
+    one(run: ref run, png: false, name: "jpeg/grey-33x29-q30.jpg", options: grey, how: " with keepGrey");
+    one(run: ref run, png: false, name: "jpeg/ycc420-33x29.jpg", options: small, how: " past its limit");
+    one(run: ref run, png: true, name: "pngsuite/basn2c08.png", options: plain, how: "");
+    one(run: ref run, png: true, name: "pngsuite/basn0g08.png", options: grey, how: " with keepGrey");
+    one(run: ref run, png: true, name: "pngsuite/xcsn0g01.png", options: plain, how: ", damaged");
+    if (onWeb()) { return; }
+    ends(run: ref run, png: false, name: "jpeg/ycc420-33x29.jpg");
+    ends(run: ref run, png: true, name: "pngsuite/basn2c08.png");
+    // a request dropped before its job runs gives up the decode: 200 of them take under a quarter of what 200 decodes do
+    DynamicArray<uint8> jpeg = fixture(name: "jpeg/ycc420-64x48.jpg");
+    DynamicArray<uint8> png = fixture(name: "pngsuite/basn2c08.png");
+    bool less = took(png: false, file: jpeg, dropped: true) < took(png: false, file: jpeg, dropped: false) / 4;
+    held(run: ref run, name: "a JPEG's job whose request is dropped decodes nothing", got: "${less}", want: "true");
+    less = took(png: true, file: png, dropped: true) < took(png: true, file: png, dropped: false) / 4;
+    held(run: ref run, name: "a PNG's job whose request is dropped decodes nothing", got: "${less}", want: "true");
+    threadCases(run: ref run);
+}

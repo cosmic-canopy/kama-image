@@ -6,7 +6,7 @@ export { ColorSpace, Primaries, Transfer, Chromaticities };
 
 // The primaries and white point.
 @nonExhaustive
-type enum Primaries {
+type enum Primaries implements Sendable {
     Unspecified,
     Bt709,          // sRGB's, and BT.709's
     DisplayP3,
@@ -17,7 +17,7 @@ type enum Primaries {
 
 // How the stored numbers map to light.
 @nonExhaustive
-type enum Transfer {
+type enum Transfer implements Sendable {
     Unspecified,
     Srgb,           // sRGB's curve
     Linear,
@@ -28,7 +28,7 @@ type enum Transfer {
 }
 
 // A white point and three primaries as CIE x and y, each × 100000, as PNG's cHRM holds them.
-type value Chromaticities {
+type value Chromaticities implements Sendable {
     public int32 whiteX = 0;
     public int32 whiteY = 0;
     public int32 redX = 0;
@@ -45,7 +45,7 @@ type value Chromaticities {
     }
 }
 
-type value ColorSpace {
+type value ColorSpace implements Sendable {
     public Primaries primaries;
     public Transfer transfer;
     // The power a gAMA chunk gave, as PNG stores it: the encoding exponent × 100000 (45455 is 1/2.2, 100000 linear).

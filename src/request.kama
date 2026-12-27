@@ -8,6 +8,8 @@
 // Natively the file is decoded when it is asked for and the request answers at its first poll, so a program written
 // for the web's request loses nothing natively. On the web the browser's decoder answers it, a frame or more later.
 // The bytes are read only while the request is asked for, on every leg, so the file may be dropped at once.
+//
+// A decode handed to workers (a format's `requestOn`, § Decided, 10) is Pending natively too, until a worker has run it.
 
 import { std::memory::replace, Image, ImageError, ImageErrorKind, image::web::Decoding };
 
@@ -27,10 +29,13 @@ type resource DecodeRequest {
             case Err(error: e): { this.refusal = Optional::Some(value: e); }
         };
     }
-    // One the browser is answering, on the web alone. Dropped, it gives up the browser's picture, answered or not.
+    // One the browser is answering, or natively a worker. Dropped, it gives up the browser's picture, answered or not, and a
+    // job no worker has begun.
     ctor asked(Decoding decoding) { this.decoding = Optional::Some(value: give decoding); }
     friend image::jpeg::request[answered];
     friend image::jpeg::ask[answered, asked];
+    friend image::jpeg::askOn[asked];
+    friend image::png::askOn[answered, asked];
 
     // Pending until the decode has answered; then Ready once, handing the image over, or Failed with what refused the
     // file, at this poll and every one after it. A poll after Ready is Failed with `Taken`.

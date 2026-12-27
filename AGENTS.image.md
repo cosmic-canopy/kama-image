@@ -28,7 +28,7 @@ PNG, JPEG, WebP and KTX2, with `image::header::readHeader`, for `@kama/graphics`
 § Decided, 2026-12-20), and IMG-3, coverage-guided fuzzing, stays open ([ROADMAP.md](ROADMAP.md)). Its first user,
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06). 0.1.1, the header reads, is published (2026-12-21, tagged `v0.1.1`). The manifest
-says 0.1.2, JPEG's decode, ahead of the registry until it is published (§ Build).
+says 0.1.3, JPEG's decode and decode jobs (§ Decided, 10), ahead of the registry until it is published (§ Build).
 
 **A short design pass comes before any code,** as `@kama/graphics`' and `@kama/audio`'s did. Each question is measured
 first where it can be, then asked of the owner in full: the problem, an example, the options and the production
@@ -564,6 +564,18 @@ decodes with Apple's own library, so its pixels may differ by a little.
        WebGPU (kyoten's web-and-native.md § Decided, 2026-12-08, question 14's exception).
      - **Settled with them:** the browser is given the file without its Exif, its ICC profile or any other segment its
        decode does not read, since no option keeps every browser from applying an orientation.
+10. **Decided on 2026-12-27: a decode runs on threads the program hands in, and this package starts none** (IMG-16; the
+    owner: "yes build it that way"; the record, with what was measured and the peers read at source, is kyoten's
+    frame-phases.md question 11).
+    - **Why not kama's job pool:** all it runs ends at its `scope`'s brace, and a long decode on it holds the workers a
+      program's own parallel work waits for: a 1.2 ms phase took 5.7 ms beside one.
+    - **Why not threads of this package's own:** each package's would be sized as if it were the only one.
+    - **Settled in the building:** a contract, `Workers`, handed in as a `Shared` and held by the request until it is
+      answered; the two halves share one answer behind a `Locked`, so a request dropped gives up a decode not yet begun,
+      as it gives up the browser's picture on the web; and a PNG's decode has the same `requestOn`, since a program that
+      hands workers to a loader means all of its images.
+    - **A stopgap in one part, and not here:** once kama has a job that outlives its `scope` (KR-3's step 4, KR-320), a
+      program's `Workers` runs on that.
 
 ## Where the truth is
 
@@ -620,6 +632,7 @@ web-and-native.md § Decided, 2026-12-13, the Cargo book's "Working with an unpu
 Decided, 2026-12-21): the manifest says the version `CHANGELOG.md`'s `[Unreleased]` is published as, and the consumer
 builds on this checkout through a `kama.local.json` override, which never ships, until it is. It said 0.1.1 ahead of the
 registry on 2026-12-21, for `@kama/graphics`' image rules, which read the header reads, until 0.1.1 was published that
-day. It says 0.1.2 since 2026-12-26, for `@kama/graphics`' glTF JPEG maps, which ask for a JPEG's decode. A version is
+day. It said 0.1.2 from 2026-12-26, for `@kama/graphics`' glTF JPEG maps, which ask for a JPEG's decode, and says 0.1.3
+since 2026-12-27, for its loader's workers; 0.1.2 was not published. A version is
 released as 0.1.0 was: a commit that dates `[Unreleased]`, an annotated tag `v<version>`, the gate green on the pin and
 the floor, and `kama publish kama.json --dry-run` read; the owner then publishes it from the Mac, through kama-registry.

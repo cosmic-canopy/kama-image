@@ -5,10 +5,10 @@
 export { RenderingIntent, Cicp, MasteringDisplay, ContentLight };
 
 // The rendering intent an sRGB chunk names (ICC's four).
-type enum RenderingIntent { Perceptual, RelativeColorimetric, Saturation, AbsoluteColorimetric }
+type enum RenderingIntent implements Sendable { Perceptual, RelativeColorimetric, Saturation, AbsoluteColorimetric }
 
 // ITU-T H.273's code points as PNG's cICP holds them, kept whether or not `Primaries` and `Transfer` name them.
-type value Cicp {
+type value Cicp implements Sendable {
     public uint8 primaries;
     public uint8 transfer;
     public uint8 matrix;
@@ -24,7 +24,7 @@ type value Cicp {
 
 // The colour volume of the display an HDR image was mastered on (PNG's mDCV, SMPTE ST 2086): chromaticities in units of
 // 0.00002, luminance in units of 0.0001 cd/m².
-type value MasteringDisplay {
+type value MasteringDisplay implements Sendable {
     public uint16 redX = 0;
     public uint16 redY = 0;
     public uint16 greenX = 0;
@@ -40,7 +40,7 @@ type value MasteringDisplay {
 }
 
 // An HDR image's content light levels (PNG's cLLI, CTA-861.3), in units of 0.0001 cd/m²; 0 is unknown.
-type value ContentLight {
+type value ContentLight implements Sendable {
     public uint32 maxCll = 0;
     public uint32 maxFall = 0;
 

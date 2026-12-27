@@ -6,10 +6,18 @@
 // settings. On the web the file is checked first, by that decoder's own reading of its markers (check.kama), and a cut or
 // malformed one is refused as natively. The browser is then asked for the picture of a copy that holds what its decode
 // reads and nothing else (js/imageseam.js), and answers a frame or more later. No decoder goes to a page.
+//
+// `requestOn` hands the native decode to workers of the program's (§ Decided, 10; src/jobs.kama), and is `request` on the
+// web, whose browser decodes off the page's thread by itself.
 
-import { std::collections::ConstView, image::DecodeOptions, image::DecodeRequest, ask };
+import { std::collections::ConstView, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, ask, askOn };
 
-export { request };
+export { request, requestOn };
 
 // The JPEG in `bytes`, decoded with `options`: answered at its first poll natively, and on the web once the browser has.
 fn DecodeRequest request(ConstView<uint8> bytes, const ref DecodeOptions options) { return ask(bytes: bytes, options: options); }
+
+// The same, natively decoded by `workers` from a copy of the file, and answered once they have run it.
+fn DecodeRequest requestOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+    return askOn(bytes: bytes, options: options, workers: give workers);
+}

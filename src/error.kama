@@ -6,7 +6,7 @@ export { ImageError, ImageErrorKind, chunkCode };
 
 // What failed. New kinds may come with new formats, so outside this package a `match` on a kind needs `case _:`.
 @nonExhaustive
-type enum ImageErrorKind {
+type enum ImageErrorKind implements Sendable {
     Signature,      // the file does not start as the format's files start
     Truncated,      // the file ends inside something it began
     ChunkType,      // a chunk's type is not four ASCII letters
@@ -20,7 +20,8 @@ type enum ImageErrorKind {
     Unsupported,    // a critical part of the file this decoder does not know, or of an image the format cannot hold
     Samples,        // an image built from samples that do not fit its size or its format
     Metadata,       // what an image carries besides its samples that the format cannot hold, or that disagrees with its colour space
-    Taken;          // a decode request whose image was handed over already, at an earlier poll
+    Taken,          // a decode request whose image was handed over already, at an earlier poll
+    NotRun;         // a decode handed to workers that dropped it, so it never ran
 
     public const fn string name() {
         return match (this) {
@@ -38,6 +39,7 @@ type enum ImageErrorKind {
             case Samples: "samples";
             case Metadata: "metadata";
             case Taken: "taken";
+            case NotRun: "not run";
         };
     }
 }
@@ -60,7 +62,7 @@ fn string letter(uint32 c) {
     return "?";
 }
 
-type value ImageError implements Error {
+type value ImageError implements Error, Sendable {
     ImageErrorKind what;
     int64 offset;
     uint32 chunkType;

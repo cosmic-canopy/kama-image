@@ -14,7 +14,7 @@ export { Image, PixelFormat, AlphaMode, Samples8, Samples16, SamplesF32, IccProf
 
 // The formats an image holds, each named as the WebGPU texture format it uploads to.
 @nonExhaustive
-type enum PixelFormat {
+type enum PixelFormat implements Sendable {
     R8Unorm, Rg8Unorm, Rgba8Unorm,
     R16Unorm, Rg16Unorm, Rgba16Unorm,
     Rgba16Float,
@@ -40,7 +40,7 @@ type enum PixelFormat {
 }
 
 // Whether an image's colour is already multiplied by its alpha. A PNG is straight, or opaque when it has no alpha.
-type enum AlphaMode { Opaque, Straight, Premultiplied }
+type enum AlphaMode implements Sendable { Opaque, Straight, Premultiplied }
 
 // The typed windows on an image's samples. Each is empty unless the image holds samples of its type.
 @viewable type contract Samples8 for resource { const fn ConstView<uint8> samples8(); }
@@ -107,7 +107,7 @@ fn int32 unorm(float32 v, float32 scale) {
     return cast<int32>(v * scale + 0.5f32);
 }
 
-type resource Image implements BytesViewable<ConstView<uint8>>, Samples8, Samples16, SamplesF32, IccProfileBytes, ExifBytes {
+type resource Image implements Sendable, BytesViewable<ConstView<uint8>>, Samples8, Samples16, SamplesF32, IccProfileBytes, ExifBytes {
     isize w;
     isize h;
     PixelFormat fmt;
