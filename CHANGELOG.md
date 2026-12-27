@@ -5,6 +5,20 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.4] — unreleased
+
+### Added
+
+- `image::ktx2::decode`, `request` and `requestOn`: a KTX2 of glTF's two kinds, ETC1S and UASTC, plain or under
+  Zstandard, flat, transcoded to ASTC 4x4, BC7, ETC2 or RGBA8, whichever is best of what the device takes, with the
+  file's mip levels. What comes out is byte for byte what Basis Universal's own reader and libktx give. On the web a
+  request is answered by a Web Worker running the program's own wasm, at most two a page, or by the page's thread, one
+  file each turn of its event loop, where a page can make none (IMG-5).
+- `image::TextureData`, `TextureFormat`, `TextureOptions`, `TextureRequest` and `TextureStatus`: a texture as a GPU takes
+  it, with its depth, layers, faces and mip levels, apart from `Image`, whose samples are pixels.
+- Basis Universal's transcoder and its Zstandard decoder, vendored at `6d1d5f2`, and `THIRD-PARTY-NOTICES.md`, which a
+  program that decodes a KTX2 carries. A program that does not is the same size as before.
+
 ## [0.1.3] — 2026-12-27
 
 There is no 0.1.2: it was never published, and what it held is here.

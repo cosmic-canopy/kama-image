@@ -1,12 +1,13 @@
 # @kama/image
 
 Image codecs for [kama](https://kama-lang.org), on every target kama builds for, the web included. **PNG decodes and
-encodes today, a JPEG decodes, on the web by the browser, and a PNG's, a JPEG's, a WebP's or a KTX2's header reads
-alone;** KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest follow, in the order [ROADMAP.md](ROADMAP.md) gives. It
+encodes today, a JPEG decodes, on the web by the browser, a KTX2 of glTF's transcodes to the format the GPU takes, and a
+PNG's, a JPEG's, a WebP's or a KTX2's header reads alone;** Radiance HDR, OpenEXR, WebP, AVIF and the rest follow, in the
+order [ROADMAP.md](ROADMAP.md) gives. It
 names no engine and needs no GPU, so a tool, a server, a content pipeline and a renderer use it alike.
 
 ```sh
-kama pkg add kama.json @kama/image --version ^0.1.3     # from the official registry, registry.kama-lang.org
+kama pkg add kama.json @kama/image --version ^0.1.4     # from the official registry, registry.kama-lang.org
 ```
 
 Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest, so an older compiler is refused by name
@@ -37,10 +38,10 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 
 | module | what it holds |
 |---|---|
-| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `DecodeRequest` and `DecodeStatus`; `ImageInfo` and `ImageFormat`; `Workers` and `Job`, the threads a program hands a decode |
+| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `DecodeRequest` and `DecodeStatus`; `TextureData`, `TextureFormat`, `TextureOptions`, `TextureRequest` and `TextureStatus`, a texture as a GPU takes it; `ImageInfo` and `ImageFormat`; `Workers` and `Job`, the threads a program hands a decode |
 | `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported; `formatOf`: the format a signature names |
 | `image::jpeg` | `request`: a JPEG decoded, as a request polled until it answers, at once natively and once the browser has decoded it on the web; `requestOn`: the same on threads the program hands in; `readHeader` and `JpegHeader`: its facts to its frame header |
-| `image::ktx2` | `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
+| `image::ktx2` | `decode`: a KTX2 transcoded to a compressed format the device takes; `request` and `requestOn`: the same off the thread that asks, on the web in a Web Worker; `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
 | `image::png` | `decode`, `requestOn`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 | `image::webp` | `readHeader` and `WebPHeader`: a WebP's facts as libwebp's demuxer reads them, its frames among them |
 
@@ -90,18 +91,39 @@ Each format is a module of its own, so a program carries only the formats it imp
 
 [SPEC.md](SPEC.md) is the whole contract: every refusal, every chunk and every limit.
 
-## Nothing is vendored
+## KTX2
 
-The package is written in kama, on std's deflate, zlib and CRC-32: no C library, and nothing to install on any target.
-A later format that vendors one will say so here.
+```kama
+import { image::TextureOptions, image::TextureRequest, image::ktx2::request };
+
+TextureOptions options = TextureOptions.defaults();
+options.bc = …; options.etc2 = …; options.astc = …;                   // the compressed formats the device has
+TextureRequest r = request(bytes: file.view(), options: options);     // poll it once a frame: a TextureData, or why not
+```
+
+- **What it reads:** glTF's `KHR_texture_basisu`: ETC1S and UASTC, plain or under Zstandard, flat, with the file's mip
+  levels. It gives ASTC, BC7 or ETC2, a quarter or an eighth of an RGBA8 texture's memory, or RGBA8 where the device takes none.
+- **As a `TextureData`,** which is blocks for the GPU and never an `Image`: its format, sizes, colour space and alpha, and
+  each level's bytes to upload as they are.
+- **On the web** a Web Worker of the page's transcodes, running the program's own wasm again, so no second file is served.
+  A page that forbids `blob:` workers still gets its textures, one a turn of its event loop.
+
+## What is vendored
+
+Basis Universal's transcoder and its Zstandard decoder, C++ and C that kama builds with the program, for `image::ktx2`
+alone: a program that imports no `image::ktx2` carries none of either. They are in `third_party/`, their licences are
+Apache-2.0 and BSD, and a program that decodes a KTX2 carries their notices
+([THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Everything else is written in kama, on std's deflate, zlib and
+CRC-32, and nothing needs installing on any target.
 
 ## Tests
 
-`tests/` is one program, run natively and on the web under node, each in debug and release: 4,012 cases natively and
-3,878 on the web, with the page's own cases in Chrome and Firefox, and every leg's encoded bytes held to every other's.
+`tests/` is one program, run natively and on the web under node, each in debug and release: 4,552 cases natively and
+4,331 on the web, with the page's own cases in Chrome and Firefox, and every leg's encoded bytes held to every other's.
 Natively, the sweep decodes every single-bit flip and every truncation of every PNG fixture libpng decodes, 1,323,740
-decodes, and makes 1,544,864 more over the JPEG fixtures, reads each one's header too, and fails on a trap or where the
-two disagree. The expected answers are written by a script from libpng's and libjpeg-turbo's own decodes, never by hand.
+decodes, and makes 1,544,864 more over the JPEG fixtures and 631,863 over the KTX2 ones, reads each image's header too,
+and fails on a trap or where the two disagree. The expected answers are written by a script from libpng's, libjpeg-turbo's
+and Basis Universal's own decodes, never by hand.
 `tools/test.sh`, in the repository, runs all of it.
 
 ## License

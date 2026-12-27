@@ -358,6 +358,25 @@ at quality 11 in brackets:
 So the browser's decode costs a page 10.6 KB, and kama's own would cost 6.2 KB more. A page that decodes PNG alone is
 the same bytes as before.
 
+## 8. A KTX2, by Basis Universal's transcoder (IMG-5)
+
+*Measured* on the Linux box (2026-12-27, 16 threads of a Core i9-13900K, kama 0.9.1232, emscripten 7.0.4), Basis Universal at
+`6d1d5f2`, on the 38 KTX2 textures of glTF's FlightHelmet, StainedGlassLamp and AnisotropyBarnLamp. The times, the web
+sizes and the browsers' worker against their page are in kyoten's rendering.md § Decided, 2026-12-27. What this package's
+own build of it holds, by `malloc` counted over each transcode:
+
+| what | bytes |
+|---|---|
+| UASTC, stored | none beside the texture |
+| UASTC under Zstandard | its largest level undone, and 95,984 to 100,056 of Zstandard's own |
+| ETC1S | 8 an endpoint, 11 a selector, 8 a block across, and 25,000 to 150,334 of Huffman tables |
+| the 8,900 files a fuzzer kept, ETC1S and UASTC | the same, and at most 121,246 more |
+
+A Huffman table has at most 16,383 symbols and there are four, so the tables stay under 400 KB for any file.
+
+A program that decodes a PNG alone is 56,092 bytes of wasm and 4,973 of JS before and after, the same to the byte, and
+63,896 natively. One that requests a KTX2 is 318,651 and 22,380, or 111,842 and 8,477 after brotli.
+
 ## The probes
 
 | probe | what it measures | run |

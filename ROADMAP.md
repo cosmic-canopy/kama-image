@@ -24,7 +24,8 @@ now". Every format is a module a program imports, so a page carries only the for
 ## NOW: PNG's fuzzing
 
 PNG is whole, decoded and encoded: [SPEC.md](SPEC.md) § PNG and § PNG encoding. A header read is built for PNG, JPEG,
-WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
+WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own. A JPEG decodes, and glTF's KTX2 textures: § JPEG
+decoding and § KTX2's decode.
 
 | id | item | why |
 |---|---|---|
@@ -35,7 +36,6 @@ WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
 | id | item | why |
 |---|---|---|
 | IMG-15 | **JPEG's CMYK and YCCK, and lossless at 2 to 8 bits**, which Chromium and Firefox both draw, so the native leg reaches what the web draws | [decided, 9](AGENTS.image.md#decided) |
-| IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2): Basis Universal's own transcoder and its Zstandard decoder, vendored, on every leg; glTF's ETC1S and UASTC, flat 2D | [decided, 3, 8 and 11](AGENTS.image.md#decided) |
 | IMG-17 | **The rest of KTX2**: cube maps, arrays, 3D textures and formats stored as they are, with Basis Universal's HDR kinds (beside GFX-3) | [decided, 11](AGENTS.image.md#decided) |
 | IMG-6 | **Radiance HDR** (GFX-3's lighting from an HDR image) | [decided, 3](AGENTS.image.md#decided) |
 | IMG-7 | **OpenEXR** (GFX-3); its compressions and their licences are its question | [decided, 3](AGENTS.image.md#decided) |

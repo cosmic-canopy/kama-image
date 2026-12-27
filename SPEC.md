@@ -22,13 +22,15 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
   sequential and progressive files, of one component or three, chroma subsampled at any whole factor, with restart
   intervals and block smoothing, libjpeg-turbo 3.2.2's samples byte for byte, those of a file that ends early too with
   `partial`; and on the web the browser's, once the file is checked by the same reading of its markers;
-- **decode jobs** (IMG-16, 2026-12-27): a JPEG's decode or a PNG's handed natively to threads of the program's own.
+- **decode jobs** (IMG-16, 2026-12-27): a JPEG's decode or a PNG's handed natively to threads of the program's own;
+- **KTX2 decoding** (IMG-5, 2026-12-27): glTF's two kinds of texture, ETC1S and UASTC, flat, transcoded by Basis
+  Universal's own transcoder to ASTC, BC7, ETC2 or RGBA8 as the device takes them, on the web by the page's own workers.
 
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
 macOS and Linux with kama 0.9.1111, the floor, which CI builds, and on Linux with 0.9.1232 too. Published as 0.1.0
-(2026-12-06); the header reads come with 0.1.1, and JPEG's decode
-and decode jobs with 0.1.3.
+(2026-12-06); the header reads come with 0.1.1, JPEG's decode
+and decode jobs with 0.1.3, and KTX2's decode with 0.1.4.
 
 ## Using it
 
@@ -58,6 +60,8 @@ Result<DynamicArray<uint8>, ImageError> png = encode(image: img, options: Encode
 - **No file ends the program.** A file that breaks its format, or would pass a limit, is an `ImageError`. Every size
   read from a file is checked against the limits before it is multiplied, and every number reaches an index only
   through `try cast`. What a decode allocates by the file is at most `DecodeLimits.maxBytes` in all.
+  A KTX2's blocks are read by vendored C++, which is handed a plan kama has checked: every offset inside the file and
+  every write inside the texture (§ KTX2's decode).
 - **A decode is strict.** A broken critical chunk, image data that does not decode to exactly the image, a bad
   Adler-32 and a truncated file are refused. An ancillary chunk that is broken, repeated or out of place is dropped,
   as libpng drops it. It is stricter than libpng in one place: a palette in a grey image, which libpng drops, is refused.
@@ -121,6 +125,43 @@ VP8X at byte 16".
 `ImageErrorKind` (`@nonExhaustive`): `Signature`, `Truncated`, `ChunkType`, `ChunkCrc`, `ChunkOrder`, `Header`,
 `Palette`, `Data`, `DataChecksum`, `Limit`, `Unsupported`, `Samples`, `Metadata`, `Taken` (a decode request polled
 after its image was handed over) and `NotRun` (a decode job its workers dropped unrun), each with `name()`.
+
+## Textures
+
+An `image::TextureData` is a texture as a GPU takes it, blocks of a compressed format or texels, never pixels to read:
+`Image` and everything that takes one are apart from it.
+
+```kama
+import { image::TextureData, image::TextureOptions, image::ImageError, image::ktx2::decode };
+
+TextureOptions options = TextureOptions.defaults();
+options.bc = true;                                          // what the device was given: texture-compression-bc
+Result<TextureData, ImageError> r = decode(bytes: file.view(), options: options);
+…
+borrow t.bytes() as b {
+    for (isize i = 0; i < t.levels(); i = i + 1) {
+        … upload b.slice(from: t.levelStart(level: i), count: t.levelBytes(level: i)), t.rowBytes(level: i) a row of blocks …
+    }
+}
+```
+
+- **`TextureFormat`** (`@nonExhaustive`): `Rgba8Unorm`, `Bc7RgbaUnorm`, `Etc2Rgb8Unorm`, `Etc2Rgba8Unorm` and
+  `Astc4x4Unorm`, each a WebGPU texture format; its sRGB variant is the program's to ask for, by the map's use or by
+  `colorSpace()`. `blockWidth()`, `blockHeight()` (4, and 1 for `Rgba8Unorm`) and `blockBytes()`.
+- **Facts:** `format()`; `width()`, `height()` and `depth()` of level 0 in texels; `layers()`; `faces()`, 6 for a cube
+  map, else 1; `levels()`; `alpha()`, `Opaque` where the format's fourth channel holds nothing of the file's; and
+  `colorSpace()`, what the file says it is, which nothing here converts.
+- **Levels:** `levelWidth(level:)`, `levelHeight(level:)` and `levelDepth(level:)`, each half the level before's, rounded
+  down, and at least 1; `rowBytes(level:)`, a row of blocks, and `rows(level:)`, the rows of blocks in one slice, with
+  no padding; `levelStart(level:)` and `levelBytes(level:)`, where a level is in `bytes()`.
+- **`bytes()`** is a window on them all: the levels from the largest, each its layers in turn, each layer its faces, each
+  face its slices of depth.
+- **Built by a program,** `TextureData.fromBytes(format:, width:, height:, depth:, layers:, faces:, levels:, alpha:,
+  colorSpace:, bytes:)`: refused as `Samples` where the bytes are not exactly the texture's, or where no texture is:
+  a size below 1, faces but 1 and 6, a cube map that is deep or not square, an array of 3D textures, or more levels than
+  the size halves to.
+- **`TextureOptions`**, a value: `bc`, `etc2` and `astc`, the compressed formats the device takes, all false by default;
+  and `limits`, a `DecodeLimits`, whose `maxBytes` alone a texture is held to.
 
 ## Decode requests
 
@@ -189,7 +230,7 @@ height maps and masks; any other image decodes as without it. A caller raises or
 
 | limit | default | what it bounds |
 |---|---|---|
-| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates by the file, in all: the samples, a PNG's compressed data and the rows on the way, and a JPEG's components and their coefficients, or on the web its picture as the page reads it back (§ JPEG decoding); not its working tables, the same for any file and under 48 KB |
+| `maxBytes` | 536,870,912 (512 MiB) | what a decode allocates by the file, in all: the samples, a PNG's compressed data and the rows on the way, and a JPEG's components and their coefficients, or on the web its picture as the page reads it back (§ JPEG decoding), or a texture's blocks and what its transcoder holds beside them (§ KTX2's decode); not its working tables, the same for any file and under 48 KB, or for a KTX2 under 400 KB |
 | `maxChunkBytes` | 8,000,000 | every chunk of a PNG but image data |
 | `maxAncillaryChunks` | 1,000 | how many ancillary chunks a PNG may hold |
 
@@ -523,6 +564,54 @@ takes no options. Every error names no chunk.
   where libktx's count wraps around and `interpretDFD` reads past the DFD; and a `KTXorientation` or `KTXanimData`
   given once, as the specification requires, where which of a key's entries libktx finds depends on its hash table.
 
+## KTX2's decode
+
+`image::ktx2::decode(bytes:, options:) -> Result<TextureData, ImageError>` transcodes a KTX2 on the thread that calls:
+glTF's two kinds (`KHR_texture_basisu`), ETC1S under BasisLZ and UASTC, stored as it is or under Zstandard, flat, with
+the mip levels the file holds. The blocks are Basis Universal's to transcode, from its own source at `6d1d5f2`, vendored
+(`third_party/VENDORED.md`), and what comes out is byte for byte what its own reader and libktx give.
+
+- **The format a file becomes** is the best the device takes, as Khronos' KTX Developer Guide ranks them:
+
+  | the file | with `astc` | with `etc2` | with `bc` | with none of its own |
+  |---|---|---|---|---|
+  | UASTC | `Astc4x4Unorm` | | else `Bc7RgbaUnorm` | `Rgba8Unorm` |
+  | ETC1S | | `Etc2Rgb8Unorm`, or `Etc2Rgba8Unorm` with alpha | else `Bc7RgbaUnorm` | `Rgba8Unorm` |
+
+  A texture whose width or height is not a multiple of 4 is `Rgba8Unorm`, since WebGPU makes no compressed one.
+- **Alpha** is there where UASTC's samples are RGBA or RRRG, or ETC1S has a second slice, and is `Premultiplied` where the
+  DFD says so, else `Straight`. Where a file of one or two channels holds them is its encoder's choice: most often the
+  first in red, green and blue, and the second in alpha.
+- **`levels()`** is the file's, 1 where it asks for them to be generated. `KTXorientation` and `KTXswizzle` are not
+  applied: glTF has a file hold neither, or the ones that change nothing.
+- **`request(bytes:, options:)`** gives an `image::TextureRequest`, a `DecodeRequest` of a texture: `poll()` is a
+  `TextureStatus`, `Pending`, `Ready(texture)` once, or `Failed(error)`, and `Failed` with `Taken` after `Ready`.
+  Natively it answers at its first poll. **`requestOn(bytes:, options:, workers:)`** hands the transcode natively to the
+  program's own threads (§ Decode jobs).
+- **On the web** both are transcoded by a Web Worker, so a page's frame is held for the copy alone. The file is planned on
+  the page, so all but what its blocks alone can say is refused at the first poll.
+  - The worker runs the program's own wasm, fetched again from the browser's cache, in a memory of its own, and calls the
+    transcoder in it by itself. A page has at most two, made as files are asked for and ended once there has been nothing
+    for a second. A request dropped gives up its texture.
+  - Where a page can make no worker, the thread that polls transcodes, one file each turn of its event loop. That is
+    where its Content-Security-Policy allows no worker from `blob:`, where the program is built with threads (its memory
+    is then shared), and node.
+  - `decode` transcodes on the page, whose frame waits for it: up to 160 ms for a texture of 2048 by 2048.
+- **`Limit`** counts the texture and what is held beside it: UASTC's largest level with Zstandard's undone; ETC1S's
+  codebooks, 8 bytes an endpoint and 11 a selector, and 8 bytes for each block across; and through a request on the web
+  the texture three times over and the file once more. The transcoder's working tables, under 400 KB for any file, are not counted.
+- **Refused:** what its header read refuses, then, each at its byte and naming no chunk:
+
+  | kind | when |
+  |---|---|
+  | `Unsupported` | a `vkFormat`, so a format stored as it is; a 1D or 3D texture, an array, a cube map; a colour model but ETC1S and UASTC, Basis Universal's HDR kinds among them; UASTC under zlib |
+  | `Header` | a UASTC level whose size, once Zstandard's is undone, is not its blocks'; ETC1S's global data too short for its levels or its codebooks, or with none of one; a slice that is empty, or past its level; a second slice that is neither alpha nor green |
+  | `Data` | a level its transcoder cannot read, at the level's first byte: a Zstandard frame that is not one or is another size, a UASTC block of the mode the format reserves, an ETC1S slice whose codes run out or name no codebook entry; or codebooks it cannot, at their first byte |
+  | `Limit` | what the decode holds by the file, past `maxBytes`, or a level of 2 GiB, at the width and before any is allocated |
+
+  Most of a level's bits have no wrong value, so a damaged file is often a damaged picture, as with every reader of
+  it. A KTX2 holds no checksum but the one a Zstandard frame may.
+
 ## PNG encoding
 
 `image::png::encode(image:, options:) -> Result<DynamicArray<uint8>, ImageError>` writes an image as a PNG file:
@@ -578,8 +667,9 @@ Result<DynamicArray<uint8>, ImageError> r = encode(image: img, options: EncodeOp
 
 `tools/test.sh` is the gate: the roadmap's shape (`tools/check-roadmap.sh`), `kama check` on the package and its tests,
 then `tests/`, one program, built debug and release and run natively, and built for the web and run under node with its
-fixtures embedded: 4,012 cases natively and 3,878 under node. On the web its page's cases, 879, are run headless in each browser
-`tools/browsers.mjs` finds, the pinned Firefox and Chrome for Testing on CI. Last, every leg's encoded bytes for the encoder's fixed set are held to
+fixtures embedded: 4,552 cases natively and 4,331 under node, with 148 more there of KTX2's requests. On the web its page's
+cases, 879 of JPEG and 226 of KTX2, are run headless in each browser `tools/browsers.mjs` finds, the pinned Firefox and
+Chrome for Testing on CI. Last, every leg's encoded bytes for the encoder's fixed set are held to
 each other's:
 
 - **Every fixture held to libpng's answer:** PngSuite 2017jul19's 176 files (`tests/fixtures/pngsuite/`, with its
@@ -670,6 +760,30 @@ each other's:
   reads it and refused as libktx's error names where it refuses it, 612 in all; a width, height, depth or layer count
   of 2³¹ read as libktx reads it where `isize` holds it, and refused as `Limit` at its field on wasm32; the same files
   read as any format; and every single-bit flip and every cut of five of them read or refused with no trap.
+- **KTX2 decoding** (`tests/src/textures.kama`), on 20 files `ktx create` encodes, both kinds, of one to four channels,
+  with mip levels and without, under Zstandard and not, 1 by 1 to 64 by 64 (`tests/fixtures/ktx2/textures/`, by
+  `tools/reference/ktx2-textures.sh`):
+  - each in every format it can become, 60 in all, held to what Basis Universal's own KTX2 reader, which this package does
+    not build, makes of it at the vendored commit, unpatched, level by level by CRC-32 (`expected_textures.kama`); the
+    script holds that to libktx's answer, whose reader and copy of the transcoder are its own, and none differs. Each
+    again from an odd address;
+  - the format each kind becomes for each of the eight sets of features a device may have; its levels' sizes and rows;
+  - every file the header read's cases hold, decoded, or refused where its kind or its header says so; each refusal above
+    at its byte; the least `maxBytes` of each kind, worked out by hand; and a texture built from bytes, of each shape;
+  - a file crafted so that Basis Universal before its fix of 2026-12-24 reads past a table's end, which AddressSanitizer
+    reports with that header put back and not with this one;
+  - every flip and cut of four files, whose textures' CRC-32s are the same on every leg.
+- **KTX2's requests** (`tests/src/texturerequests.kama`, `threads_native.kama`): natively as decode jobs are, then all 60
+  on four isolates at once, before any other transcode, so the transcoder's tables are filled by whichever is first. On
+  the web (`texturepage_web.kama`): `imagetests --textures`, in each browser, 226 cases, debug and release, and
+  `--textures=node` under node, 148, on its one thread:
+  - all 60, three damaged files and one of 2048 by 2048, which a worker's memory grows for, asked at once, by two workers
+    and no more, each held to `decode`'s answer;
+  - requests dropped; the least `maxBytes` of a request; the workers ended at rest, not where they are given files within the
+    second, and made again;
+  - a browser unlike these (`tests/js/texturetests.js`): with no `Worker`, one whose worker finds no wasm or never starts,
+    each file then the page's, one a tick; one whose worker ends at a file; and one whose server gives the wasm no media
+    type.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out
@@ -715,3 +829,6 @@ each other's:
   - with it, the same picture and not partial where the file decodes, the same refusal where it is refused for anything
     but its end, and a picture or `Truncated` where it ends early;
   - and its header read refused only as the decode refuses it, of the same kind at the same byte.
+
+  Of the textures (`tests/src/texturesweep.kama`), every single-bit flip and every truncation of each file, in every format
+  it can become, 631,863 decodes, with no trap, and no truncated file read.

@@ -29,7 +29,7 @@ PNG, JPEG, WebP and KTX2, with `image::header::readHeader`, for `@kama/graphics`
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06). 0.1.1, the header reads, is published (2026-12-21, tagged `v0.1.1`). 0.1.3,
 JPEG's decode and decode jobs (§ Decided, 10), is released (2026-12-27), and the owner publishes it from the Mac
-(§ Build).
+(§ Build). KTX2's decode (IMG-5; § Decided, 11 and 12) is built the same day and comes with 0.1.4.
 
 **A short design pass comes before any code,** as `@kama/graphics`' and `@kama/audio`'s did. Each question is measured
 first where it can be, then asked of the owner in full: the problem, an example, the options and the production
@@ -603,6 +603,18 @@ decodes with Apple's own library, so its pixels may differ by a little.
       byte; its `stderr` alone had cost a PNG program 317 bytes. Five `#if` guards, kept as a patch
       beside the source, let its HDR and XUASTC halves be compiled out, which at this commit they cannot be, and take its first
       use on the web from 90 ms to 26.
+    - **Built the same day,** decode, requests, jobs and the worker ([SPEC.md](SPEC.md) § KTX2's decode). What building it
+      settled or found:
+      - **kama plans, C++ transcodes** (`src/ktx2/detail/plan.kama`, `csrc/basisseam.h`). Every offset and size a file gives
+        is checked in kama and handed over as numbers, so the C++ parses no header, on whichever thread it runs, and a
+        page's worker needs nothing of kama's running in it.
+      - **The patch has a sixth place.** The transcoder read UASTC's blocks through a pointer that must be a multiple of 4,
+        and a program may hold a file anywhere, in a GLB say. Fuzzing found it, not the fixtures; each case now runs from
+        an odd address too.
+      - **What it was fuzzed with:** libFuzzer over the seam and a copy of the plan, about 5 million files a minute under
+        the address and undefined-behaviour sanitizers, with nothing found after that change; every flip of every fixture
+        under the memory sanitizer; and the tests program under the address, undefined-behaviour and thread sanitizers.
+      - **A window takes no argument in kama,** so a texture's levels are `bytes()` sliced by `levelStart` and `levelBytes`.
 
 ## Where the truth is
 
@@ -636,12 +648,16 @@ wasm leg's release build is held to Closure (its JS names no `UTF8ToString`), an
 leg's. Added in kyoten's thirty-second session: 1,401 cases on it, as on every leg; 2 of 2 mutations caught (the leg
 built in debug, and Closure turned off in the tests' manifest).
 
-**The browser legs decode JPEG on a page,** which node cannot: `imagetests --page`, its cases in
-`tests/src/page_web.kama`, headless in each browser `tools/browsers.mjs` names, the pinned Chrome for Testing and Firefox
+**The browser legs decode JPEG on a page, and have its workers transcode KTX2,** which node cannot: `imagetests --page`,
+its cases in `tests/src/page_web.kama`, and `--textures`, in `tests/src/texturepage_web.kama`, headless in each browser `tools/browsers.mjs` names, the pinned Chrome for Testing and Firefox
 (`tools/fetch-browsers.sh`, `~/browsers`) and the ones installed. `KAMA_BROWSER` names one alone,
 `KAMA_BROWSERS_INSTALLED=0` leaves the installed ones out, and `KAMA_BROWSER_LEGS=0` leaves every one out, the gate saying
 so. With `KAMA_BROWSER_LEGS=1` a leg left out fails the gate. They need no GPU and no display. On CI they run on Linux's
 runner alone (kyoten's web-and-native.md § Decided, 2026-12-26).
+
+**Basis Universal is vendored by `tools/vendor-basisu.sh`,** never edited in place: `--check` fails where `third_party/`
+is not the pinned commit's files with `image.patch` applied. The textures' expected answers are
+`tools/reference/ktx2-textures.sh`'s, which names the checkouts it needs.
 
 On Windows, drive kama from msys2 UCRT64 (kama's `docs/platforms/windows.md`). Where `kama` is not on the `PATH`, use
 kyoten's pin, `../kyoten/tools/kama`.
