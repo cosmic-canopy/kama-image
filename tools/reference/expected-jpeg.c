@@ -46,9 +46,9 @@
  * marker that comes (jdmarker.c:925-927). So the warning is read past where its marker is one the file's walk reaches
  * with nothing before it but fill bytes or a segment's coded data: a segment's end, or a table or scan header after
  * one, whose count was kept from a restart. Junk between a file's segments stops the walk, and its warning is one a
- * sound fixture fails on; and so is one of the bytes after a restart marker past a scan's last MCU, which only the
- * marker reader meets (JTRC_PARMLESS_MARKER): a scan that holds more than its frame, or a table whose marker was
- * damaged, read as junk between segments is.
+ * sound fixture fails on. Bytes after a restart marker past a scan's last MCU, which only the marker reader meets
+ * (JTRC_PARMLESS_MARKER), are read past in a file of one scan, whose scan holds more than its frame, and are junk in
+ * one of several (jpeg_has_multiple_scans), where they may be a table whose marker was damaged (2026-12-26).
  *
  * Every file is read through a source that hands libjpeg-turbo one byte a call, so decode_mcu never takes its fast
  * path, which reads a bad Huffman code as 0 with no warning (jdhuff.h:240-241, taken while 512 bytes a block are
@@ -206,7 +206,7 @@ struct err {
     struct bytes *src;
     const struct layout *lay;
     int cut, ran;     /* the file is cut, and the bits ran out in a scan */
-    int stray;        /* the marker reader's last marker was a restart marker, or TEM, which no scan was due */
+    int stray;        /* the marker reader's last marker: a restart marker no scan was due, or TEM, else 0 */
 };
 /* Whether a table has more codes of some length than there are (C.2) */
 static int overfull(const JHUFF_TBL *t) {
@@ -261,7 +261,8 @@ static void on_error(j_common_ptr c) {
 static int read_past(j_common_ptr c, int code) {
     struct err *e = (struct err *)c->err;
     if (code == JWRN_NOT_SEQUENTIAL || code == JWRN_JFIF_MAJOR) return 1;
-    if (code != JWRN_EXTRANEOUS_DATA || e->stray) return 0;
+    if (code != JWRN_EXTRANEOUS_DATA) return 0;
+    if (e->stray) return e->stray >= JPEG_RST0 && e->stray <= JPEG_RST0 + 7 && !jpeg_has_multiple_scans((j_decompress_ptr)c);
     long at = (long)e->src->handed - 1;
     for (size_t i = 0; i < e->lay->nmarks; i++) if (e->lay->marks[i] == at) return 1;
     return 0;
@@ -271,7 +272,7 @@ static void on_message(j_common_ptr c, int level) {
     struct err *e = (struct err *)c->err;
     int code = c->err->msg_code;
     /* read_markers traces each marker it meets, a restart marker or TEM as this one */
-    if (level >= 0) { e->stray = code == JTRC_PARMLESS_MARKER; return; }
+    if (level >= 0) { e->stray = code == JTRC_PARMLESS_MARKER ? c->err->msg_parm.i[0] : 0; return; }
     if (e->cut) {
         /* what a sound file's cut gives: its end, a scan's bits run out, a restart marker not there, then codes read
          * from the zeros put after them, and bytes after coded data; any other is a warning a cut does not explain */

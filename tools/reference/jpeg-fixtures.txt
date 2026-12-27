@@ -144,3 +144,8 @@ damaged-ycc420-33x29-progressive-al-14 ycc420-33x29-progressive.jpg bad-band@0:0
 damaged-ycc410-33x29-mcu-11   ycc410-33x29.jpg    sampling@1:33
 damaged-grey-33x29-q30-overfull grey-33x29-q30.jpg overfull
 damaged-grey-33x29-q30-dht-257 grey-33x29-q30.jpg dht-257
+# step 9, bytes after a restart marker past the scan's last MCU, which a file of one scan is read past: a scan holding
+# more rows than its frame, grey and at 4:2:0, and one whose rows past the frame hold a stuffed 0xFF
+grey-33x29-restart2B-rows-past grey-33x29-restart2B.jpg height@13
+ycc420-33x29-restart1-rows-past ycc420-33x29-restart1.jpg height@16
+grey-33x29-restart2B-rows-past-ff grey-33x29-restart2B.jpg pad-ff@0.8:5,height@13

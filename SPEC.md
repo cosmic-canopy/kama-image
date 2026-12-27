@@ -327,7 +327,9 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   read past with any fill bytes before it, and each DC prediction begins again at 0, and any end-of-band run ends, as
   `process_restart` does. Bytes after a segment's coded data, before its restart marker or the marker that ends its
   scan, are read past, as libjpeg-turbo reads them past, warning of them or not as its bit buffer stands
-  (`JWRN_EXTRANEOUS_DATA`). A sequential scan's Ss, Se, Ah and Al are read as 0, 63, 0 and 0 whatever they hold, as
+  (`JWRN_EXTRANEOUS_DATA`). So are the bytes after a restart marker past the last MCU of a file of one scan, a
+  sequential one whose first scan holds every component: the scan holds more rows than its frame, "extra lines at the
+  bottom of a video frame" as RFC 2435 § 3.1.9 tells of. A sequential scan's Ss, Se, Ah and Al are read as 0, 63, 0 and 0 whatever they hold, as
   libjpeg-turbo reads them (`JWRN_NOT_SEQUENTIAL`). An arithmetic coder's conditioning (DAC) is passed over by its
   length, whatever it holds, as Chromium's and Firefox's builds pass it over. Its blocks past the image's edge are decoded and cut away. Three components are YCbCr or RGB as libjpeg-turbo's `default_decompress_parms` guesses: a
   JFIF APP0 is YCbCr, whatever its version (`JWRN_JFIF_MAJOR`); else the transform of the last Adobe APP14 before the first scan, 0 RGB and 1 YCbCr; else
@@ -360,7 +362,7 @@ web it is refused as `Unsupported`, and the native decoder adds nothing to a web
   |---|---|
   | `Unsupported` | arithmetic coding, a lossless file, 12 bits, four components, a sampling factor that is no whole multiple of a component's, a marker read_markers does not know |
   | `Truncated` | the file ends in a segment, a scan, before a restart marker or before EOI, unless `partial` reads it |
-  | `ChunkType` | a byte that is no marker's where a marker starts, one after a restart marker past its scan's last MCU among them |
+  | `ChunkType` | a byte that is no marker's where a marker starts, one after a restart marker past its scan's last MCU among them in a file that may hold several scans, where it may be a table whose marker was damaged |
   | `ChunkOrder` | a second frame header, SOI, EOI before the scan, a second scan of a sequential file whose first scan holds every component (`JERR_EOI_EXPECTED`) |
   | `Header` | a table that names a slot past the fourth, a Huffman table libjpeg-turbo's `jpeg_make_d_derived_tbl` refuses, a segment whose length does not end on a table's end, a scan header's length, components or tables that are not the frame's, a component's quantization table undefined at its first scan, an MCU of more than 10 blocks, an Adobe transform past 1 on three components, a progressive scan's band or approximation that libjpeg-turbo refuses (`JERR_BAD_PROGRESSION`), a progression it warns of, an AC band before the component's first DC scan or an Ah other than the Al last sent (`JWRN_BOGUS_PROGRESSION`), a Huffman table a scan needs and the file does not define, a DC refinement needing none (`JERR_NO_HUFF_TABLE`) |
   | `Data` | a Huffman code that no table's code of 16 bits or fewer matches, a scan that needs bits past its marker, a marker other than the restart marker due, where libjpeg-turbo warns (`JWRN_MUST_RESYNC`), a first DC scan's DC coefficient past int's range (`JERR_BAD_DCT_COEF`), a refinement's newly nonzero coefficient of a size other than 1, where it warns (`JWRN_HUFF_BAD_CODE`) |

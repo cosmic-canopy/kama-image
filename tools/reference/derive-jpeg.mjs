@@ -28,6 +28,9 @@
 //                jdhuff.c:86-92, JWRN_NOT_SEQUENTIAL), as the decoder does
 //   tables@S.I:V the table selectors of scan S's component I (each counted from 0) made V, Td its high four bits and
 //                Ta its low
+//   height@H     the frame's height made H, fewer rows than its scan holds, as a camera writes "extra lines at the
+//                bottom of a video frame" (RFC 2435 § 3.1.9): with a restart interval, the scan's last MCU is followed by
+//                restart markers and the data of the rows past the frame, which libjpeg-turbo reads past, warning of it
 //   adobe@S:T    an Adobe APP14 with transform T written before scan S's header, S 1 or later: libjpeg-turbo reads
 //                the transform once, at the first SOS (default_decompress_parms), so it reads past this one
 //
@@ -457,6 +460,18 @@ function sampling(arg) {
     };
 }
 
+// The frame's height made H, fewer than it has.
+function height(arg) {
+    const h = Number(arg);
+    return (f) => {
+        const segments = f.segments.map((s) => ({ code: s.code, bytes: Buffer.from(s.bytes) }));
+        const frame = segments.find((s) => s.code === 0xc0 || s.code === 0xc1 || s.code === 0xc2);
+        if (!(h >= 1) || !frame || h >= frame.bytes.readUInt16BE(5)) throw new Error(`${input}: height@${arg}`);
+        frame.bytes.writeUInt16BE(h, 5);
+        return { segments, rest: f.rest };
+    };
+}
+
 // The first DHT's first table given three codes 1 bit long, taken from a length of three or more.
 function overfull(f) {
     const n = f.segments.findIndex((s) => s.code === 0xc4);
@@ -573,7 +588,7 @@ for (const edit of edits.split(',')) {
         : name === 'drop-scan' ? dropScan(arg) : name === 'bogus' ? bogus(arg, 'JWRN_BOGUS_PROGRESSION')
         : name === 'bad-band' ? bogus(arg, 'JERR_BAD_PROGRESSION') : name === 'sampling' ? sampling(arg)
         : name === 'tables' ? tables(arg, false) : name === 'no-table' ? tables(arg, true)
-        : name === 'adobe' ? adobeBefore(arg) : name === 'eob-past' ? eobPast(arg) : name === 'ac-again' ? acAgain(arg)
+        : name === 'height' ? height(arg) : name === 'adobe' ? adobeBefore(arg) : name === 'eob-past' ? eobPast(arg) : name === 'ac-again' ? acAgain(arg)
         : name === 'twice-refined' ? twiceRefined(arg) : name === 'unused-code' ? unusedCode(arg) : known[edit];
     if (!apply) throw new Error(`derive-jpeg: no edit '${edit}'`);
     // a damage edit is the last, so the byte it names is the file's

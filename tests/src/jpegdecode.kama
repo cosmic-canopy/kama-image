@@ -76,7 +76,10 @@ fn bool reached(const ref string name) {
            // step 7c, two whose cuts hold what the others' do not
            || name == "grey-33x29-late-bands.jpg" || name == "ycc444-33x29-first-ac-unused-code.jpg"
            // step 7e, a JFIF of another major version
-           || name == "rgb444-17x13-jfif2.jpg";
+           || name == "rgb444-17x13-jfif2.jpg"
+           // step 9, a file of one scan holding more rows than its frame, past its last MCU's restart marker
+           || name == "grey-33x29-restart2B-rows-past.jpg" || name == "ycc420-33x29-restart1-rows-past.jpg"
+           || name == "grey-33x29-restart2B-rows-past-ff.jpg";
 }
 
 // What a request answers at its first poll, as a decode's result: never Pending natively.
@@ -337,17 +340,17 @@ fn void cutOne(ref Run run, const ref string name, const ref DynamicArray<uint8>
     if (why.isEmpty()) { run.pass(); } else { run.fail(name: "jpeg: ${name}, partial", why: why); }
 }
 
-// The first `size` bytes of `insert`, its highest first, put where fixture `name`'s first scan ends, at the 0xFF of the
-// marker after its data: refused as `kind`, `past` bytes after that 0xFF, with `partial` as without it.
-fn void afterScan(ref Run run, const ref string name, const ref string what, uint64 insert, isize size, ImageErrorKind kind,
-                  int64 past) {
+// Fixture `name` with the first `size` bytes of `insert`, its highest first, put where its first scan ends, at the 0xFF
+// of the marker after its data, which is `end`, -1 where none is found; and `crc` the picture's, as libjpeg-turbo gives it.
+fn DynamicArray<uint8> withAfterScan(const ref string name, uint64 insert, isize size, ref isize end, ref uint32 crc) {
     Table t = Table.make();
     fillExpectedJpeg(t: ref t);
-    isize end = -1;
+    end = -1;
     DynamicArray<uint8> file = DynamicArray.empty();
     for (isize i = 0; i < t.count(); i = i + 1) {
         string held = t.nameAt(at: i);
         if (held != name || t.cutFromAt(at: i) < 0) { continue; }
+        crc = t.crcAt(at: i);
         Result<DynamicArray<uint8>, IoError> read = readFile(path: "fixtures/jpeg/${name}");
         DynamicArray<uint8> whole = match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
         for (isize k = t.cutFromAt(at: i); end < 0 && k + 1 < whole.length(); k = k + 1) {
@@ -358,6 +361,16 @@ fn void afterScan(ref Run run, const ref string name, const ref string what, uin
         for (isize k = size - 1; k >= 0; k = k - 1) { file.add(item: truncate<uint8>(insert >> cast<uint64>(8 * k))); }
         file.addAll(items: whole.slice(from: end, count: whole.length() - end));
     }
+    return give file;
+}
+
+// `insert` after fixture `name`'s first scan (`withAfterScan`): refused as `kind`, `past` bytes after the scan's end,
+// with `partial` as without it.
+fn void afterScan(ref Run run, const ref string name, const ref string what, uint64 insert, isize size, ImageErrorKind kind,
+                  int64 past) {
+    isize end = -1;
+    uint32 crc = 0;
+    DynamicArray<uint8> file = withAfterScan(name: name, insert: insert, size: size, end: ref end, crc: ref crc);
     int64 wanted = cast<int64>(end) + past;
     string kindName = kind.name();
     for (isize pass = 0; pass < 2; pass = pass + 1) {
@@ -378,6 +391,32 @@ fn void afterScan(ref Run run, const ref string name, const ref string what, uin
     }
 }
 
+// `insert` after fixture `name`'s first scan (`withAfterScan`): read past, the picture whole and the fixture's own, with
+// `partial` as without it.
+fn void pastScan(ref Run run, const ref string name, const ref string what, uint64 insert, isize size) {
+    isize end = -1;
+    uint32 crc = 0;
+    DynamicArray<uint8> file = withAfterScan(name: name, insert: insert, size: size, end: ref end, crc: ref crc);
+    for (isize pass = 0; pass < 2; pass = pass + 1) {
+        DecodeOptions options = DecodeOptions.defaults();
+        options.partial = pass == 1;
+        string label = pass == 1 ? "jpeg: ${name}, ${what} after its scan, partial" : "jpeg: ${name}, ${what} after its scan";
+        Result<Image, ImageError> r = askCut(file: file, length: file.length(), options: options);
+        string why = match (r) {
+            case Ok(value: img): {
+                uint32 sum = samplesCrc(img: img);
+                := sum != crc ? "another picture" : (img.isPartial() ? "partial, where the picture is whole" : "");
+            }
+            case Err(error: e): {
+                string msg = e.message();
+                := onWeb() && e.kind() == ImageErrorKind::Unsupported ? "" : "refused (${msg}), where libjpeg-turbo reads past it";
+            }
+        };
+        if (end < 0) { why = "no scan's end found"; }
+        if (why.isEmpty()) { run.pass(); } else { run.fail(name: label, why: why); }
+    }
+}
+
 // What may not follow a scan (jdmarker.c's read_markers, jdinput.c's consume_markers), each refused by libjpeg-turbo or
 // warned of there: JERR_SOI_DUPLICATE, JERR_SOF_DUPLICATE, JERR_SOF_UNSUPPORTED, JERR_UNKNOWN_MARKER, JERR_BAD_LENGTH,
 // JWRN_EXTRANEOUS_DATA, and in a file whose frame's components are all in its first scan, JERR_EOI_EXPECTED. No fault
@@ -390,11 +429,21 @@ fn void afterScanCases(ref Run run) {
     afterScan(run: ref run, name: several, what: "a reserved marker", insert: 0xFF02, size: 2, kind: ImageErrorKind::Unsupported, past: 0);
     afterScan(run: ref run, name: several, what: "a table of length 1", insert: 0xFFDB0001, size: 4, kind: ImageErrorKind::Header, past: 2);
     afterScan(run: ref run, name: several, what: "a byte past a comment", insert: 0xFFFE000241, size: 5, kind: ImageErrorKind::ChunkType, past: 4);
-    // and a restart marker past a scan's last MCU with bytes after it, each of which libjpeg-turbo warns of alone: a scan
-    // that holds more than its frame, or a table whose marker was damaged, and is refused as junk between segments is
-    // (§ Decided, 9), at its first byte
+    // and a restart marker past a scan's last MCU with bytes after it. In a file of one scan they are read past to the
+    // next marker, any 0xFF 0x00 among them, as the rows of a scan that holds more than its frame (§ Decided, 9). They
+    // are junk, refused at the first, in a file of several, where they may be a table whose marker was damaged: a
+    // sequential one, and a progressive one of a single scan, which could have had more
+    string single = "grey-17x13.jpg";
+    pastScan(run: ref run, name: single, what: "a restart marker and a byte", insert: 0xFFD441, size: 3);
+    pastScan(run: ref run, name: single, what: "two restart markers, a stuffed 0xFF and a byte", insert: 0xFFD441FF00FFD542, size: 8);
+    pastScan(run: ref run, name: single, what: "a restart marker, 0xFF 0x00 and fill bytes", insert: 0xFFD4FF00FFFF, size: 6);
+    pastScan(run: ref run, name: single, what: "a restart marker, a byte and a comment", insert: 0xFFD441FFFE0002, size: 7);
     afterScan(run: ref run, name: several, what: "a restart marker and a byte", insert: 0xFFD441, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
-    afterScan(run: ref run, name: "grey-17x13.jpg", what: "a restart marker and a byte", insert: 0xFFD441, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
+    afterScan(run: ref run, name: "grey-33x29-dc-only.jpg", what: "a restart marker and a byte", insert: 0xFFD441, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
+    // only after a restart marker: not after TEM, nor a segment after one; and what follows the bytes is held as ever
+    afterScan(run: ref run, name: single, what: "TEM and a byte", insert: 0xFF0141, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
+    afterScan(run: ref run, name: single, what: "a restart marker, a comment and a byte", insert: 0xFFD4FFFE000241, size: 7, kind: ImageErrorKind::ChunkType, past: 6);
+    afterScan(run: ref run, name: single, what: "a restart marker, a byte and a second scan", insert: 0xFFD441FFDA, size: 5, kind: ImageErrorKind::ChunkOrder, past: 3);
     afterScan(run: ref run, name: "grey-17x13.jpg", what: "a second scan", insert: 0xFFDA, size: 2, kind: ImageErrorKind::ChunkOrder, past: 0);
 }
 
@@ -526,11 +575,11 @@ fn void jpegDecodeCases(ref Run run) {
     }
     limitCases(run: ref run);
     // every name `reached` lists is a fixture, so a name mistyped there cannot leave a fixture held to a refusal
-    if (reachedCount == 73) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 73 named are fixtures"); }
+    if (reachedCount == 76) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures the decoder reaches", why: "${reachedCount} of the 76 named are fixtures"); }
     // and each has its cuts held
-    if (cutCount == 73) { run.pass(); }
-    else { run.fail(name: "jpeg: the fixtures whose cuts are held", why: "${cutCount} of the 73 the decoder reaches"); }
+    if (cutCount == 76) { run.pass(); }
+    else { run.fail(name: "jpeg: the fixtures whose cuts are held", why: "${cutCount} of the 76 the decoder reaches"); }
     // every damaged fixture jpeg-fixtures.txt lists is held, none read as one libjpeg-turbo decodes
     if (damagedCount == 26) { run.pass(); }
     else { run.fail(name: "jpeg: the damaged fixtures", why: "${damagedCount} held, of the 26 jpeg-fixtures.txt lists"); }

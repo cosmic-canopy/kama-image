@@ -420,10 +420,28 @@ fn bool restartIfDue(ref BitReader r, ConstView<uint8> bytes, isize interval, bo
     return true;
 }
 
-// The markers after a scan, from `at`: tables and other segments, to the next scan of a file of several (`multi`), its
+// The first byte from `from` on that is a marker's, the 0xFF before its code or before its fill bytes, any other byte
+// and any 0xFF 0x00 passed over as next_marker passes them; or the file's length where none is.
+fn isize nextMarker(ConstView<uint8> b, isize from) {
+    isize n = b.length();
+    isize at = from;
+    while (at < n) {
+        if (b[at] != 0xFF) { at = at + 1; continue; }
+        isize code = at + 1;
+        while (code < n && b[code] == 0xFF) { code = code + 1; }
+        if (code >= n || b[code] != 0x00) { return at; }
+        at = code + 1;
+    }
+    return n;
+}
+
+// The markers after a scan, from `from`: tables and other segments, to the next scan of a file of several (`multi`), its
 // header read (`header`, and readScan's), or to EOI; never another frame, or a second scan of a file of one
 // (JERR_EOI_EXPECTED). The next scan's number of components, or 0 at EOI. Refused as Truncated where the file ends in
-// a segment, none of it read, or before one.
+// a segment, none of it read, or before one. In a file of one scan the bytes after a restart marker are read past to the
+// next marker: the scan holds more than its frame, "extra lines at the bottom" (RFC 2435 § 3.1.9), and nothing after it
+// changes the picture. In a file of several they may be a table whose marker was damaged, and are refused as junk
+// (AGENTS.image.md § Decided, 9, 2026-12-26).
 fn Result<isize, ImageError> nextScan(ConstView<uint8> bytes, isize from, bool multi, ref Frame f, ref isize header,
                                       ref FixedArray<isize> inFrame, ref FixedArray<isize> dcOf, ref FixedArray<isize> acOf,
                                       ref ScanBand band) {
@@ -433,8 +451,10 @@ fn Result<isize, ImageError> nextScan(ConstView<uint8> bytes, isize from, bool m
         Result<isize, ImageError> mr = marker(b: bytes, from: at, code: ref code);
         isize after = match (mr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
         if (code == 0xD9) { return Result::Ok(value: 0); }
-        if (code == 0x01 || (code >= 0xD0 && code <= 0xD7)) {
+        if (code == 0x01) {
             at = after;
+        } else if (code >= 0xD0 && code <= 0xD7) {
+            at = multi ? after : nextMarker(b: bytes, from: after);
         } else if (lengthed(code: code)) {
             Result<isize, ImageError> tr = tableOrSkip(b: bytes, code: code, at: after, f: ref f);
             at = match (tr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
