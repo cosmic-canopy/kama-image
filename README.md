@@ -6,7 +6,7 @@ alone;** KTX2, Radiance HDR, OpenEXR, WebP, AVIF and the rest follow, in the ord
 names no engine and needs no GPU, so a tool, a server, a content pipeline and a renderer use it alike.
 
 ```sh
-kama pkg add kama.json @kama/image --version ^0.1.1     # from the official registry, registry.kama-lang.org
+kama pkg add kama.json @kama/image --version ^0.1.3     # from the official registry, registry.kama-lang.org
 ```
 
 Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest, so an older compiler is refused by name
@@ -37,11 +37,11 @@ fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
 
 | module | what it holds |
 |---|---|
-| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `DecodeRequest` and `DecodeStatus`; `ImageInfo` and `ImageFormat` |
+| `image` | `Image` and what it is made of: `PixelFormat`, `AlphaMode`, `ColorSpace` (`Primaries`, `Transfer`, `Chromaticities`) and the metadata a file carries (`RenderingIntent`, `Cicp`, `MasteringDisplay`, `ContentLight`); `ImageError` and `ImageErrorKind`; `DecodeOptions` and `DecodeLimits`; `DecodeRequest` and `DecodeStatus`; `ImageInfo` and `ImageFormat`; `Workers` and `Job`, the threads a program hands a decode |
 | `image::header` | `readHeader`: any format's `ImageInfo`, by its signature, with no decoder imported; `formatOf`: the format a signature names |
-| `image::jpeg` | `request`: a JPEG decoded, as a request polled until it answers, at once natively and once the browser has decoded it on the web; `readHeader` and `JpegHeader`: its facts to its frame header |
+| `image::jpeg` | `request`: a JPEG decoded, as a request polled until it answers, at once natively and once the browser has decoded it on the web; `requestOn`: the same on threads the program hands in; `readHeader` and `JpegHeader`: its facts to its frame header |
 | `image::ktx2` | `readHeader`, `Ktx2Header` and `Ktx2Supercompression`: a KTX2's facts as libktx reads them before its pixels |
-| `image::png` | `decode`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
+| `image::png` | `decode`, `requestOn`, `encode`, `EncodeOptions` and `Filter`; `readHeader` and `PngHeader` |
 | `image::webp` | `readHeader` and `WebPHeader`: a WebP's facts as libwebp's demuxer reads them, its frames among them |
 
 Each format is a module of its own, so a program carries only the formats it imports.
@@ -78,6 +78,16 @@ Each format is a module of its own, so a program carries only the formats it imp
 - **On the web too:** this package's own codec decodes and encodes PNG there, as natively. A browser's decoder drops
   16 bits to 8, not the same way in every browser, and accepts files libpng refuses.
 
+## JPEG
+
+- **Decoding:** sequential and progressive files, one component or three, at any whole sampling, with restart intervals
+  and block smoothing. Natively the samples are libjpeg-turbo 3.2.2's byte for byte, from a decoder written in kama. On
+  the web the browser decodes, once this package has checked the file, so a page carries no decoder of ours.
+- **As a request:** `image::jpeg::request` gives a `DecodeRequest`, polled until it answers.
+- **Off your main thread:** `requestOn(bytes:, options:, workers:)`, for a JPEG or a PNG, hands the decode to your own
+  threads natively, through a contract of one method, `Workers`. This package starts no thread itself, and on the web
+  the browser decodes a JPEG off the page's thread already.
+
 [SPEC.md](SPEC.md) is the whole contract: every refusal, every chunk and every limit.
 
 ## Nothing is vendored
@@ -87,11 +97,12 @@ A later format that vendors one will say so here.
 
 ## Tests
 
-`tests/` is one program, run natively and on the web under node, each in debug and release: 1,940 cases on each, and
-every leg's encoded bytes held to every other's. Natively, the sweep decodes every single-bit flip and every truncation
-of every fixture libpng decodes, 1,323,740 decodes, reads each one's header too, and fails on a trap or where the two
-disagree. The expected answers are written by a script from libpng's own decode, never by hand. `tools/test.sh`, in the
-repository, runs all of it.
+`tests/` is one program, run natively and on the web under node, each in debug and release: 4,012 cases natively and
+3,878 on the web, with the page's own cases in Chrome and Firefox, and every leg's encoded bytes held to every other's.
+Natively, the sweep decodes every single-bit flip and every truncation of every PNG fixture libpng decodes, 1,323,740
+decodes, and makes 1,544,864 more over the JPEG fixtures, reads each one's header too, and fails on a trap or where the
+two disagree. The expected answers are written by a script from libpng's and libjpeg-turbo's own decodes, never by hand.
+`tools/test.sh`, in the repository, runs all of it.
 
 ## License
 

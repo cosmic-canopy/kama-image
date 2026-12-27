@@ -5,6 +5,10 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.3] — 2026-12-27
+
+There is no 0.1.2: it was never published, and what it held is here.
+
 ### Added
 
 - `image::jpeg::request` and `DecodeRequest`: a JPEG decoded, its samples libjpeg-turbo 3.2.2's byte for byte:
