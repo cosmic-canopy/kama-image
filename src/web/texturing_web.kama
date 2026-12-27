@@ -10,7 +10,7 @@ import {
 export { Texturing };
 
 extern "ktx2seam.h";
-extern fn int32 ktx2seam_web_new(UnsafeConstPtr<uint8> file, int32 size, UnsafeConstPtr<int64> plan, int32 steps, int32 bytes);
+extern fn int32 ktx2seam_web_ask(UnsafeConstPtr<uint8> file, int32 size, UnsafeConstPtr<int64> plan, int32 steps, int32 bytes);
 extern fn int32 ktx2seam_web_state(int32 id);
 extern fn int32 ktx2seam_web_code(int32 id);
 extern fn void ktx2seam_web_take(int32 id, UnsafePtr<uint8> into, int32 bytes);
@@ -26,7 +26,7 @@ type resource Texturing {
     public unsafe ctor of(ConstView<uint8> file, Plan plan) {
         int32 number = 0;
         borrow plan.steps() as steps {
-            number = ktx2seam_web_new(file: file.dataPtr(), size: cast<int32>(file.length()), plan: steps.dataPtr(),
+            number = ktx2seam_web_ask(file: file.dataPtr(), size: cast<int32>(file.length()), plan: steps.dataPtr(),
                                       steps: cast<int32>(steps.length()), bytes: cast<int32>(plan.bytes()));
         }
         this.id = number;

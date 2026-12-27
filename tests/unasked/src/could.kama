@@ -1,0 +1,31 @@
+file @compileFor(!NEVER_COULD);
+// A slot for a KTX2's file, asked for once something draws it (main.kama). This program fills none, but `ask` and `pending`
+// are called of whatever a slot holds, so what they reach is compiled.
+
+import { std::memory::Owned, std::collections::DynamicArray, image::TextureOptions, image::TextureRequest, image::TextureStatus, image::ktx2::request };
+export { Slot };
+
+type contract Asked for resource {
+    fn void ask();
+    fn bool pending();
+}
+
+type resource File implements Asked {
+    DynamicArray<uint8> bytes;
+    Optional<TextureRequest> asked = Optional::None;
+
+    public ctor make(DynamicArray<uint8> bytes) { this.bytes = give bytes; }
+    public fn void ask() { this.asked = Optional::Some(value: request(bytes: this.bytes.view(), options: TextureOptions.defaults())); }
+    public fn bool pending() {
+        TextureStatus s = match (this.asked) { case Some(value: r): r.poll(); case None: TextureStatus::Pending; };
+        return match (s) { case Pending: true; case _: false; };
+    }
+}
+
+type resource Slot {
+    Optional<Owned<Asked>> held;
+
+    public ctor empty() { this.held = Optional::None; }
+    public ctor of(DynamicArray<uint8> bytes) { this.held = Optional::Some(value: new File.make(bytes: give bytes)); }
+    public fn bool pending() { return match (this.held) { case Some(value: h): { h.ask(); := h.pending(); } case None: false; }; }
+}

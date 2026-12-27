@@ -605,6 +605,12 @@ decodes with Apple's own library, so its pixels may differ by a little.
       use on the web from 90 ms to 26.
     - **Built the same day,** decode, requests, jobs and the worker ([SPEC.md](SPEC.md) § KTX2's decode). What building it
       settled or found:
+      - **A program that imports KTX2 and never asks for one holds no transcoder either.** `@kama/graphics`' cube, which has
+        no KTX2, first grew by 46 KB after brotli: `js/ktx2seam.js` named the transcoder in its `__deps`, and emscripten
+        keeps what a `__deps` names wherever the call is compiled, reached or not. The program now hands the page the
+        transcoder's address (`csrc/ktx2seam.h`), and the worker finds it in its own table of functions, so the linker drops
+        both together. `tests/unasked` is that program, held by the gate to the same one that imports none: 85,015 B of wasm
+        apart before, 1,204 B since, `malloc` and `free`.
       - **kama plans, C++ transcodes** (`src/ktx2/detail/plan.kama`, `csrc/basisseam.h`). Every offset and size a file gives
         is checked in kama and handed over as numbers, so the C++ parses no header, on whichever thread it runs, and a
         page's worker needs nothing of kama's running in it.

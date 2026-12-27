@@ -1,0 +1,17 @@
+file @compileFor(NEVER_COULD);
+// The slot of a page with nothing that asks for a KTX2 (main.kama).
+
+import { std::memory::Owned };
+export { Slot };
+
+type contract Asked for resource {
+    fn void ask();
+    fn bool pending();
+}
+
+type resource Slot {
+    Optional<Owned<Asked>> held;
+
+    public ctor empty() { this.held = Optional::None; }
+    public fn bool pending() { return match (this.held) { case Some(value: h): { h.ask(); := h.pending(); } case None: false; }; }
+}

@@ -406,6 +406,30 @@ for mode in debug release; do
     fi
 done
 
+# A page pays for Basis Universal's transcoder only where it asks for a KTX2 (AGENTS.image.md § Decided, 8 and 12): a program
+# that could ask and never does (tests/unasked), at --release, beside the same one that imports none. What is left between
+# them is malloc and free, which emscripten exports for any js/ktx2seam.js names, so the bound is 2 KB; the transcoder is 85.
+step "what the transcoder adds to a page that never asks for a KTX2"
+if [ "$wasm" = 1 ]; then
+    must "kama pkg install tests/unasked/kama.json" quiet "$KAMA" pkg install tests/unasked/kama.json
+    must "kama check tests/unasked/kama.json" "$KAMA" check tests/unasked/kama.json
+    unasked() {   # its wasm's bytes, built with the flags given
+        local out="tests/out/unasked/$1"; shift
+        "$KAMA" build tests/unasked/kama.json --release --target WASM "$@" -o "$out/unasked.js" > "$out.log" 2>&1 || { tail -20 "$out.log" >&2; return 1; }
+        node "$out/unasked.js" | tr -d '\r' | grep -qx 'unasked: pending false' || { echo "$out/unasked.js did not run" >&2; return 1; }
+        wc -c < "$out/unasked.wasm" | tr -d ' '
+    }
+    mkdir -p tests/out/unasked
+    if could="$(unasked could)" && never="$(unasked never --define NEVER_COULD)" && [ "$((could - never))" -le 2048 ]; then
+        echo "ok   a page that never asks for a KTX2 holds no transcoder: $could B of wasm, and $never B where it could not ask"
+    else
+        echo "FAIL a page that never asks for a KTX2 is ${could:-not built} B of wasm, and ${never:-not built} B where it could not ask"
+        failed=1
+    fi
+else
+    echo "skip what the transcoder adds to a page: no emcc or node on PATH"
+fi
+
 # On the web a JPEG is checked before the browser is asked for its picture (src/jpeg/detail/check.kama), and node, with no
 # browser to ask, answers with the check alone: held to the native decoder's answer on every single-bit flip of every
 # fixture (tools/web-check.mjs), both programs the debug builds, whose traps end a run short.

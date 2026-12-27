@@ -597,6 +597,8 @@ the mip levels the file holds. The blocks are Basis Universal's to transcode, fr
     where its Content-Security-Policy allows no worker from `blob:`, where the program is built with threads (its memory
     is then shared), and node.
   - `decode` transcodes on the page, whose frame waits for it: up to 160 ms for a texture of 2048 by 2048.
+  - A program pays for the transcoder, about 85 KB of wasm at `--release`, where it reaches a KTX2's decode or request, and
+    not for importing them.
 - **`Limit`** counts the texture and what is held beside it: UASTC's largest level with Zstandard's undone; ETC1S's
   codebooks, 8 bytes an endpoint and 11 a selector, and 8 bytes for each block across; and through a request on the web
   the texture three times over and the file once more. The transcoder's working tables, under 400 KB for any file, are not counted.
@@ -784,6 +786,8 @@ each other's:
   - a browser unlike these (`tests/js/texturetests.js`): with no `Worker`, one whose worker finds no wasm or never starts,
     each file then the page's, one a tick; one whose worker ends at a file; and one whose server gives the wasm no media
     type.
+- **What the transcoder adds to a page that never asks for a KTX2** (`tests/unasked`): the same program built for the web at
+  `--release` with what could ask for one and without, its wasm within 2 KB of the other's.
 - **The header read** (`tests/src/header.kama`): every fixture's header against its decode (size, depth, colour type,
   interlacing, palette, alpha, colour space, and a refusal of the same kind, byte and chunk wherever the header read
   refuses); each colour type's alpha, with a `tRNS` before the data and after it; `pHYs` and `acTL` read, absent, out

@@ -28,8 +28,9 @@ mergeInto(LibraryManager.library, {
     names: null,
     url: null,
 
-    // The worker's program. Its first message is where the wasm is and its names for the transcoder, malloc, free and what
-    // grows its memory, and is answered with nothing, or with why it cannot start. Every other is a file, its plan and its
+    // The worker's program. Its first message is where the wasm is, its names for its table of functions, malloc, free and
+    // what grows its memory, and where in the table the transcoder is, and is answered with nothing, or with why it cannot
+    // start. Every other is a file, its plan and its
     // texture's size, answered with the transcoder's code and the texture. The program's every import but that one is a
     // refusal, since the transcoder reaches none unless it ends the program, and then the worker ends instead.
     program: function () {
@@ -46,7 +47,7 @@ mergeInto(LibraryManager.library, {
         'function ready(instance) {' +
         '  wasm = instance.exports;' +
         '  memory = Object.values(wasm).find(function (v) { return v instanceof WebAssembly.Memory; });' +
-        '  if (!memory || !wasm[names[1]] || !wasm[names[2]] || !wasm[names[3]]) throw new Error("the wasm exports no transcoder");' +
+        '  if (!memory || !wasm[names[1]] || !wasm[names[2]] || !wasm[names[3]] || !wasm[names[1]].get(names[5])) throw new Error("the wasm exports no transcoder");' +
         '  postMessage([]);' +
         '}' +
         'function get() { return fetch(names[0], { credentials: "same-origin" }); }' +
@@ -64,7 +65,7 @@ mergeInto(LibraryManager.library, {
         '    var heap = new Uint8Array(memory.buffer);' +
         '    heap.set(d[0], file);' +
         '    heap.set(d[1], plan);' +
-        '    code = wasm[names[1]](file, plan, into);' +
+        '    code = wasm[names[1]].get(names[5])(file, plan, into);' +
         '    if (code === 0) bytes = memory.buffer.slice(into, into + d[2]);' +
         '  }' +
         '  free(into); free(plan); free(file);' +
@@ -156,9 +157,10 @@ mergeInto(LibraryManager.library, {
     },
   },
 
-  // The `size` bytes at `file` to be transcoded by the `steps` numbers at `plan` to `bytes` bytes, both copied: its number.
-  ktx2seam_web_new__deps: ['$ktx2seam', 'basisseam_transcode', 'malloc', 'free', 'emscripten_resize_heap'],
-  ktx2seam_web_new: function (file, size, plan, steps, bytes) {
+  // The `size` bytes at `file` to be transcoded by the `steps` numbers at `plan` to `bytes` bytes, both copied, by the
+  // function at `transcode` in the wasm's table, the same place in a worker's: its number.
+  ktx2seam_web_new__deps: ['$ktx2seam', '$wasmTable', 'malloc', 'free', 'emscripten_resize_heap'],
+  ktx2seam_web_new: function (transcode, file, size, plan, steps, bytes) {
     if (!ktx2seam.names) {
       // what the wasm calls each: a release build's names are its own, and a debug build's functions are wrapped, theirs kept
       var named = function (all, f, plain) {
@@ -168,8 +170,8 @@ mergeInto(LibraryManager.library, {
       var where = findWasmBinary(), base = typeof document === 'object' ? document.baseURI : globalThis.location ? globalThis.location.href : undefined;
       ktx2seam.names = [
         typeof where === 'string' && base ? new URL(where, base).href : '',
-        named(wasmExports, _basisseam_transcode, 'basisseam_transcode'), named(wasmExports, _malloc, 'malloc'), named(wasmExports, _free, 'free'),
-        named(wasmImports, _emscripten_resize_heap, 'emscripten_resize_heap'),
+        named(wasmExports, wasmTable, '__indirect_function_table'), named(wasmExports, _malloc, 'malloc'), named(wasmExports, _free, 'free'),
+        named(wasmImports, _emscripten_resize_heap, 'emscripten_resize_heap'), transcode,
       ];
     }
     var id = ktx2seam.next++;

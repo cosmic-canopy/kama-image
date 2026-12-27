@@ -1,0 +1,13 @@
+// A page that could ask for a KTX2 and never does, as one of a renderer that draws them is where it has none: it holds a
+// slot a file could be in, always made empty (could.kama). The gate builds it for the web at --release, and again with
+// NEVER_COULD, whose slot holds no file and imports no KTX2 (never.kama), and holds the two to one size but for what the
+// slot is, so a page pays for Basis Universal's transcoder only where it asks (AGENTS.image.md § Decided, 8).
+
+import { core::println, Slot };
+
+fn uint8 main() {
+    Slot slot = Slot.empty();
+    bool pending = slot.pending();
+    println(s: "unasked: pending ${pending}");
+    return 0;
+}
