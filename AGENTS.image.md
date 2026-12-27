@@ -391,7 +391,7 @@ decodes with Apple's own library, so its pixels may differ by a little.
 8. **Decided on 2026-12-22: Basis Universal's own transcoder is vendored, with its Zstandard decoder, and built on
    every leg** (IMG-5's question). The owner: "if option 1 is the production best answer yes"; it is what three.js,
    Godot and Filament ship. The record is kyoten's rendering.md § Decided, 2026-12-22.
-   - **The transcoder:** Basis Universal at `c9891ef`, tag `v2_50_final_snapshot`, Apache-2.0, its NOTICE carried in
+   - **The transcoder:** Basis Universal at `c9891ef` (since 2026-12-27 `6d1d5f2`, decision 11), tag `v2_50_final_snapshot`, Apache-2.0, its NOTICE carried in
      `THIRD-PARTY-NOTICES.md`; C++17, no exceptions, RTTI or threads; built natively and for wasm, as `@kama/jolt`
      builds Jolt. v3.0 is a decision of its own once it ships.
    - **Zstandard:** its bundled `zstddeclib.c` (zstd 1.5.7), taken under BSD-3, since no browser decodes Zstandard.
@@ -577,6 +577,17 @@ decodes with Apple's own library, so its pixels may differ by a little.
       hands workers to a loader means all of its images.
     - **A stopgap in one part, and not here:** once kama has a job that outlives its `scope` (KR-3's step 4, KR-320), a
       program's `Workers` runs on that.
+11. **Decided on 2026-12-27: a KTX2 decodes to a type of its own, and IMG-5 reads glTF's two kinds** (the record, with
+    the peers read at source, is kyoten's rendering.md § Decided, 2026-12-27).
+    - **`TextureData`** (the owner: "Its own type (Recommended)"): a GPU format, a size with depth, layers and faces, and
+      each level's bytes. `Image` stays pixels, so nothing that reads, converts or encodes pixels can be handed blocks.
+    - **ETC1S and UASTC, flat 2D** (the owner: "glTF's now, rest a row (Recommended)"). Cube maps, arrays, 3D textures and
+      formats stored as they are become IMG-17. It narrows decision 8, which had plain formats read by this row.
+    - **Basis Universal's pin is `6d1d5f2`,** not decision 8's `c9891ef`, which can read past a table's end on a crafted
+      ETC1S file.
+    - **Settled with them:** the format a file becomes. UASTC is ASTC 4x4, else BC7; ETC1S is ETC2, else BC7, as Khronos'
+      KTX Developer Guide and three.js rank them; RGBA8 for a device with neither, and for a side that is not a multiple
+      of 4. WebGPU guarantees BC, or both ETC2 and ASTC, so nothing weaker is ever needed.
 
 ## Where the truth is
 

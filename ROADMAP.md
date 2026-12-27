@@ -11,7 +11,7 @@ and the history is the git log.
 > **`IMG-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: IMG-17**
+**Next id: IMG-18**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -35,7 +35,8 @@ WebP and KTX2: [SPEC.md](SPEC.md) § Header reads and each format's own.
 | id | item | why |
 |---|---|---|
 | IMG-15 | **JPEG's CMYK and YCCK, and lossless at 2 to 8 bits**, which Chromium and Firefox both draw, so the native leg reaches what the web draws | [decided, 9](AGENTS.image.md#decided) |
-| IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2): Basis Universal's own transcoder and its Zstandard decoder, vendored, on every leg | [decided, 3 and 8](AGENTS.image.md#decided) |
+| IMG-5 | *Claimed: Linux box, 2026-12-22.* **KTX2 with Basis Universal transcoding** to BC, ASTC or ETC2 (GFX-2): Basis Universal's own transcoder and its Zstandard decoder, vendored, on every leg; glTF's ETC1S and UASTC, flat 2D | [decided, 3, 8 and 11](AGENTS.image.md#decided) |
+| IMG-17 | **The rest of KTX2**: cube maps, arrays, 3D textures and formats stored as they are, with Basis Universal's HDR kinds (beside GFX-3) | [decided, 11](AGENTS.image.md#decided) |
 | IMG-6 | **Radiance HDR** (GFX-3's lighting from an HDR image) | [decided, 3](AGENTS.image.md#decided) |
 | IMG-7 | **OpenEXR** (GFX-3); its compressions and their licences are its question | [decided, 3](AGENTS.image.md#decided) |
 | IMG-8 | **WebP** (glTF's `EXT_texture_webp`); the browser's decoder on the web | [decided, 3](AGENTS.image.md#decided) |
