@@ -17,7 +17,8 @@ mkdir -p "$out"
 out="$PWD/$out"
 export reference ours out
 cd tests
+# each name an argument and never `-I{}`, as in tools/test.sh
 # shellcheck disable=SC2016 # the inner shell expands them
-ls fixtures/jpeg | xargs -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" -I{} sh -c \
-    '"$reference" --flips "fixtures/jpeg/{}" > "$out/{}.reference" && "$ours" --flips "{}" > "$out/{}.ours"'
+ls fixtures/jpeg | xargs -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" -n 1 sh -c \
+    '"$reference" --flips "fixtures/jpeg/$1" > "$out/$1.reference" && "$ours" --flips "$1" > "$out/$1.ours"' sh
 node ../tools/reference/flips.mjs "$out"

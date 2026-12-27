@@ -404,10 +404,11 @@ step "the web's check of a JPEG beside the native decoder, on every flip"
 if [ -f tests/out/wasm-debug/imagetests.js ] && [ -f "tests/out/native-debug/imagetests$EXE" ]; then
     rm -rf tests/out/flips
     mkdir -p tests/out/flips/native tests/out/flips/node
+    # Each name an argument and never `-I{}`: macOS's xargs assembles no command past 255 bytes with it (its `-S`).
     # shellcheck disable=SC2016 # the inner shell expands them
-    (cd tests && ls fixtures/jpeg | EXE="$EXE" xargs -P "$parts" -I{} sh -c \
-        '"./out/native-debug/imagetests$EXE" --flips "{}" > "out/flips/native/{}.flips"
-         node out/wasm-debug/imagetests.js --flips "{}" > "out/flips/node/{}.flips"') || true
+    (cd tests && ls fixtures/jpeg | EXE="$EXE" xargs -P "$parts" -n 1 sh -c \
+        '"./out/native-debug/imagetests$EXE" --flips "$1" > "out/flips/native/$1.flips"
+         node out/wasm-debug/imagetests.js --flips "$1" > "out/flips/node/$1.flips"' sh) || true
     must "the web's check of a JPEG" node tools/web-check.mjs tests/out/flips/native tests/out/flips/node
 else
     echo "skip the web's check beside the native decoder: a debug leg did not build or was skipped"
