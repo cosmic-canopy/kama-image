@@ -26,7 +26,7 @@ the git log and [CHANGELOG.md](CHANGELOG.md).
 Every PngSuite file and the crafted cases are held to libpng's pixels, to what libpng keeps of their colour chunks and
 to the filter libpng's writer chooses for each row, natively and on wasm under node, debug and release: on Windows,
 macOS and Linux with kama 0.9.1111, the floor, which CI builds, and on Linux with 0.9.1232 too. Published as 0.1.0
-(2026-12-06); the header reads come with 0.1.1.
+(2026-12-06); the header reads come with 0.1.1, and JPEG's decode with 0.1.2.
 
 ## Using it
 
