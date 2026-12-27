@@ -3,13 +3,14 @@
 //   DecodeRequest r = request(bytes: file.view(), options: DecodeOptions.defaults());
 //
 // Natively the decoder of image::jpeg::detail answers it as it is asked, libjpeg-turbo's pixels at the browsers'
-// settings. On the web it is refused as `Unsupported` until the browser's decoder is behind it (ROADMAP_DETAIL.md
-// § IMG-4, step 9): a JPEG map there stays undrawn, and the native decoder adds nothing to a web build.
+// settings. On the web the file is checked first, by that decoder's own reading of its markers (check.kama), and a cut or
+// malformed one is refused as natively. A file that passes is refused as `Unsupported`, at no byte, until the browser's
+// decoder is behind it (ROADMAP_DETAIL.md § IMG-4, step 9), so a JPEG map there stays undrawn.
 
 import {
     std::collections::ConstView,
     image::Image, image::ImageError, image::ImageErrorKind, image::DecodeOptions, image::DecodeRequest,
-    image::jpeg::detail::decode as decodeJpeg,
+    image::jpeg::detail::decode as decodeJpeg, image::jpeg::detail::check as checkJpeg, image::jpeg::detail::Checked,
 };
 
 export { request };
@@ -20,7 +21,11 @@ fn Result<Image, ImageError> answer(ConstView<uint8> bytes, const ref DecodeOpti
 }
 @compileFor(ARCH_WASM32)
 fn Result<Image, ImageError> answer(ConstView<uint8> bytes, const ref DecodeOptions options) {
-    return Result::Err(error: ImageError.make(kind: ImageErrorKind::Unsupported, at: -1, chunk: 0));
+    Result<Checked, ImageError> checked = checkJpeg(bytes: bytes, options: options);
+    return match (checked) {
+        case Err(error: e): Result::Err(error: e);
+        case Ok(value: _): Result::Err(error: ImageError.make(kind: ImageErrorKind::Unsupported, at: -1, chunk: 0));
+    };
 }
 
 // The JPEG in `bytes`, decoded with `options`: answered at its first poll natively.

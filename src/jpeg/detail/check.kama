@@ -1,0 +1,133 @@
+// The web's check of a JPEG before the browser is asked for its picture (AGENTS.image.md § Decided, 9, 2026-12-26):
+// every marker, table and scan header read by the native decoder's own code (markers.kama), and each scan's restart
+// markers in turn, so a cut or malformed file is refused as natively, for the same reason at the same byte. No code of a
+// scan's data is read: a fault inside it is the browser's to draw or to refuse.
+//
+// What the browser is then handed is a copy: every segment its decode reads, in the file's order, and no other, since no
+// option keeps every browser from applying an Exif orientation. Left out are each APPn but a JFIF's APP0 and an Adobe
+// APP14, which say the colour model, and each comment. A file cut short, read with `partial`, is copied to its cut, a
+// segment it ends inside left out, and is to be ended with an EOI, as libjpeg-turbo's sources end one.
+
+import {
+    std::collections::ConstView, std::collections::DynamicArray,
+    image::ImageError, image::ImageErrorKind, image::ColorSpace, image::DecodeOptions,
+    Frame, readFrame, beginScan, nextScan, nextMarker, marker, segmentLength, isJfif, isAdobe, fault,
+};
+
+export { Checked, check };
+
+// A file the check passed: its picture's size and colour space, whether it is one component, whether its end is missing,
+// and the ranges of its bytes the browser is handed, each its first byte and the byte after its last.
+type resource Checked {
+    isize w;
+    isize h;
+    ColorSpace color;
+    bool one;
+    bool ended;
+    DynamicArray<isize> ranges;
+
+    ctor of(isize width, isize height, ColorSpace colorSpace, bool grey, bool cut, DynamicArray<isize> pieces) {
+        this.w = width;
+        this.h = height;
+        this.color = colorSpace;
+        this.one = grey;
+        this.ended = cut;
+        this.ranges = give pieces;
+    }
+    friend check[of];
+
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    public const fn ColorSpace colorSpace() { return this.color; }
+    public const fn bool grey() { return this.one; }
+    public const fn bool cut() { return this.ended; }
+    public const fn isize pieces() { return this.ranges.length() / 2; }
+    public const fn isize from(isize piece) { return this.ranges[2 * piece]; }
+    public const fn isize to(isize piece) { return this.ranges[2 * piece + 1]; }
+}
+
+// `from` to `to` added to `ranges`, joined to the last where it begins at its end.
+fn void keep(ref DynamicArray<isize> ranges, isize from, isize to) {
+    if (from >= to) { return; }
+    isize n = ranges.length();
+    if (n > 0 && ranges[n - 1] == from) { ranges[n - 1] = to; return; }
+    ranges.add(item: from);
+    ranges.add(item: to);
+}
+
+// What the browser is handed of a file the check has read, to its EOI or, cut short, to its end or to the segment it
+// ends inside.
+fn DynamicArray<isize> handed(ConstView<uint8> b) {
+    DynamicArray<isize> ranges = DynamicArray.empty();
+    keep(ranges: ref ranges, from: 0, to: 2);
+    isize at = 2;
+    while (true) {
+        uint8 code = 0;
+        Result<isize, ImageError> mr = marker(b: b, from: at, code: ref code);
+        isize after = match (mr) { case Ok(value: v): v; case Err(error: _): { return give ranges; } };
+        if (code == 0xD9) {
+            keep(ranges: ref ranges, from: at, to: after);
+            return give ranges;
+        }
+        isize end = after;
+        bool kept = true;
+        if (code != 0x01 && (code < 0xD0 || code > 0xD7)) {
+            Result<isize, ImageError> lr = segmentLength(b: b, at: after);
+            isize length = match (lr) { case Ok(value: v): v; case Err(error: _): { return give ranges; } };
+            end = after + length;
+            if (code == 0xFE || (code >= 0xE0 && code <= 0xEF)) {
+                kept = (code == 0xE0 && isJfif(b: b, data: after + 2, size: length - 2))
+                       || (code == 0xEE && isAdobe(b: b, data: after + 2, size: length - 2));
+            }
+        }
+        // a scan's data, and what follows a restart marker, to the next marker that is no restart marker
+        if (code == 0xDA || (code >= 0xD0 && code <= 0xD7)) {
+            end = nextMarker(b: b, from: end);
+            while (end + 1 < b.length() && b[end + 1] >= 0xD0 && b[end + 1] <= 0xD7) { end = nextMarker(b: b, from: end + 2); }
+        }
+        if (kept) { keep(ranges: ref ranges, from: at, to: end); }
+        at = end;
+    }
+}
+
+// `bytes` checked, for a decode with `options`. The browser's picture is counted against `maxBytes` before any of it is
+// asked for: its samples as the page reads them back, 4 bytes a pixel, and the image's own.
+fn Result<Checked, ImageError> check(ConstView<uint8> bytes, const ref DecodeOptions options) {
+    Result<Frame, ImageError> fr = readFrame(bytes: bytes);
+    Frame f = match (give fr) { case Ok(value: v): give v; case Err(error: e): { return Result::Err(error: e); } };
+    bool grey = options.keepGrey && f.count == 1;
+    int64 need = cast<int64>(f.width) * cast<int64>(f.height) * (grey ? 5 : 8);
+    Optional<isize> reached = try cast<isize>(need);
+    if (need > options.limits.maxBytes || reached.isNone()) {
+        return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: f.sof));
+    }
+    isize n = bytes.length();
+    bool cut = false;
+    bool ended = false;
+    while (!ended) {
+        Optional<ImageError> wrong = beginScan(f: ref f);
+        match (wrong) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
+        // the scan's restart intervals, each ended by its restart marker in turn but the last
+        isize mcus = f.inScan == 1 ? f.wide[f.inFrame[0]] * f.tall[f.inFrame[0]] : f.mcusAcross * f.mcusDown;
+        isize intervals = f.restart == 0 ? 1 : (mcus + f.restart - 1) / f.restart;
+        isize at = nextMarker(b: bytes, from: f.band.data);
+        for (isize k = 1; k < intervals && at < n; k = k + 1) {
+            if (cast<isize>(bytes[at + 1]) != 0xD0 + ((k - 1) & 7)) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Data, at: at));
+            }
+            at = nextMarker(b: bytes, from: at + 2);
+        }
+        Optional<ImageError> lost = at < n ? nextScan(bytes: bytes, from: at, f: ref f)
+                                           : Optional::Some(value: fault(kind: ImageErrorKind::Truncated, at: n));
+        match (lost) {
+            case Some(value: e): {
+                if (!options.partial || e.kind() != ImageErrorKind::Truncated) { return Result::Err(error: e); }
+                cut = true;
+                ended = true;
+            }
+            case None: { ended = f.inScan == 0; }
+        };
+    }
+    return Result::Ok(value: Checked.of(width: f.width, height: f.height, colorSpace: f.colorSpace, grey: f.count == 1,
+                                        cut: cut, pieces: handed(b: bytes)));
+}

@@ -1,9 +1,9 @@
 // JPEG's decode (IMG-4; AGENTS.image.md § Decided, 7 and 9): every fixture of fixtures/jpeg asked of
 // image::jpeg::request and held to libjpeg-turbo 3.2.2's answer (expected_jpeg.kama, written by
 // tools/reference/jpeg.sh): its size, format, alpha and the CRC-32 of its samples, and kept grey where it is one
-// component. Natively a request answers at its first poll. On the web every one is refused as `Unsupported` until the
-// browser's decoder is behind it (ROADMAP_DETAIL.md § IMG-4, step 9), so a JPEG map there stays undrawn. A fixture a
-// later step of the decoder reaches is held to a refusal as `Unsupported` until that step lands, so none is skipped. A
+// component. Natively a request answers at its first poll. On the web the file is checked first, by the native decoder's
+// own reading of its markers, and refused as natively, at the same byte; then the browser is asked for its picture, which
+// node has none to ask, so under node a file that passes the check is refused as `Unsupported`, at no byte. A
 // damaged fixture is held to the kind libjpeg-turbo's first warning gives and to the byte decision 9 names
 // (2026-12-26), which expected-jpeg.c finds from where libjpeg-turbo stood when it spoke. Each sound fixture is cut at
 // every length too, held with `partial` to libjpeg-turbo's picture of what is left, and refused without it.
@@ -22,6 +22,9 @@ export { jpegDecodeCases, printCuts, printFlips };
 
 @compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
 @compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }
+
+// Under node, a file the web's check passed: no browser to ask, so `Unsupported`, at no byte.
+fn bool passedCheck(ImageError e) { return e.kind() == ImageErrorKind::Unsupported && e.at() == -1; }
 
 // The fixtures the decoder reaches, by the step that reached them (ROADMAP_DETAIL.md § IMG-4).
 fn bool reached(const ref string name) {
@@ -135,7 +138,7 @@ fn void one(ref Run run, const ref string name, const ref DynamicArray<uint8> fi
         case Err(error: e): {
             string msg = e.message();
             if (decodes) { run.fail(name: label, why: "refused (${msg}), where libjpeg-turbo decodes it"); }
-            else if (e.kind() != ImageErrorKind::Unsupported) { run.fail(name: label, why: "refused (${msg}), not as unsupported"); }
+            else if (!passedCheck(e: e)) { run.fail(name: label, why: "refused (${msg}), where the web's check passes it"); }
             else { run.pass(); }
         }
     };
@@ -170,8 +173,13 @@ fn Optional<ImageErrorKind> kindOf(const ref string libjpeg) {
     return Optional::None;
 }
 
+// A fault inside a scan's coded data, which no reading of the file's markers finds: a bad code, or a marker cutting the
+// scan short. On the web it is the browser's to draw or to refuse.
+fn bool inCodedData(const ref string libjpeg) { return libjpeg == "JWRN_HUFF_BAD_CODE" || libjpeg == "JWRN_HIT_MARKER"; }
+
 // One damaged fixture asked with `options`: refused as the kind libjpeg-turbo's first warning gives, at `fault`, and
-// refused again at a second poll. On the web every JPEG is refused as `Unsupported`, at no byte held.
+// refused again at a second poll. On the web the same, by its check, but for a fault inside a scan's coded data, which
+// its check passes.
 fn void damagedOne(ref Run run, const ref string name, const ref DynamicArray<uint8> file, const ref DecodeOptions options,
                    const ref string how, const ref string libjpeg, int64 fault) {
     DecodeRequest r = request(bytes: file.view(), options: options);
@@ -187,8 +195,11 @@ fn void damagedOne(ref Run run, const ref string name, const ref DynamicArray<ui
             return;
         }
     };
-    bool web = onWeb();
-    if (web) { want = ImageErrorKind::Unsupported; }
+    int64 wantAt = fault;
+    if (onWeb() && inCodedData(libjpeg: libjpeg)) {
+        want = ImageErrorKind::Unsupported;
+        wantAt = -1;
+    }
     string wantName = want.name();
     match (give got) {
         case Ok(value: img): { run.fail(name: label, why: "decoded, where libjpeg-turbo warns (${libjpeg})"); }
@@ -196,8 +207,8 @@ fn void damagedOne(ref Run run, const ref string name, const ref DynamicArray<ui
             string msg = e.message();
             int64 at = e.at();
             if (e.kind() != want) { run.fail(name: label, why: "refused (${msg}), not as ${wantName}"); }
-            else if (!web && at != fault) {
-                run.fail(name: label, why: "refused at byte ${at} (${msg}), where libjpeg-turbo's ${libjpeg} is at ${fault}");
+            else if (at != wantAt) {
+                run.fail(name: label, why: "refused at byte ${at} (${msg}), where libjpeg-turbo's ${libjpeg} is at ${wantAt}");
             }
             else { run.pass(); }
         }
@@ -232,7 +243,8 @@ fn Result<Image, ImageError> askCut(const ref DynamicArray<uint8> file, isize le
 // A sound fixture's every cut (AGENTS.image.md § Decided, 9). With `partial`, from its first scan's first data byte,
 // `from`, to one byte short of the file: libjpeg-turbo's picture and whether any of it is missing, held by the
 // reference's digest of them all, `crc`. Without it, each refused as `Truncated` at its length. And before `from`,
-// where no image data has begun, refused alike with it and without. On the web every cut is refused as `Unsupported`.
+// where no image data has begun, refused alike with it and without. On the web, by its check, each is refused so too, and
+// with `partial` each from `from` on passes it, whose picture is then the browser's.
 fn void cutsOf(ref Run run, const ref string name, const ref DynamicArray<uint8> file, isize from, uint32 crc,
                const ref DecodeOptions plain, const ref DecodeOptions partial) {
     bool web = onWeb();
@@ -246,16 +258,15 @@ fn void cutsOf(ref Run run, const ref string name, const ref DynamicArray<uint8>
         Result<Image, ImageError> s = askCut(file: file, length: length, options: plain);
         string pm = match (p) { case Ok(value: _): "decoded"; case Err(error: e): e.message(); };
         string sm = match (s) { case Ok(value: _): "decoded"; case Err(error: e): e.message(); };
-        if (web) {
-            if (lost.isEmpty() && pm != "unsupported") { lost = "cut to ${length} bytes: ${pm}, where the web refuses it as unsupported"; }
-            if (strict.isEmpty() && sm != "unsupported") { strict = "cut to ${length} bytes: ${sm}, where the web refuses it as unsupported"; }
-            continue;
-        }
         if (length < from) {
             if (early.isEmpty() && (pm == "decoded" || pm != sm)) { early = "cut to ${length} bytes: ${pm} with partial, ${sm} without"; }
             continue;
         }
         if (strict.isEmpty() && sm != "truncated at byte ${length}") { strict = "cut to ${length} bytes: ${sm}"; }
+        if (web) {
+            if (lost.isEmpty() && pm != "unsupported") { lost = "cut to ${length} bytes: ${pm}, where the web's check passes it"; }
+            continue;
+        }
         uint32 sum = 0;
         uint8 part = 0;
         match (give p) {
@@ -382,7 +393,7 @@ fn void afterScan(ref Run run, const ref string name, const ref string what, uin
             case Ok(value: _): "decoded, where it is refused";
             case Err(error: e): {
                 string msg = e.message();
-                bool held = onWeb() ? e.kind() == ImageErrorKind::Unsupported : (e.kind() == kind && e.at() == wanted);
+                bool held = e.kind() == kind && e.at() == wanted;
                 := held ? "" : "refused (${msg}), not as ${kindName} at byte ${wanted}";
             }
         };
@@ -409,7 +420,7 @@ fn void pastScan(ref Run run, const ref string name, const ref string what, uint
             }
             case Err(error: e): {
                 string msg = e.message();
-                := onWeb() && e.kind() == ImageErrorKind::Unsupported ? "" : "refused (${msg}), where libjpeg-turbo reads past it";
+                := onWeb() && passedCheck(e: e) ? "" : "refused (${msg}), where libjpeg-turbo reads past it";
             }
         };
         if (end < 0) { why = "no scan's end found"; }
@@ -437,6 +448,7 @@ fn void afterScanCases(ref Run run) {
     pastScan(run: ref run, name: single, what: "a restart marker and a byte", insert: 0xFFD441, size: 3);
     pastScan(run: ref run, name: single, what: "two restart markers, a stuffed 0xFF and a byte", insert: 0xFFD441FF00FFD542, size: 8);
     pastScan(run: ref run, name: single, what: "a restart marker, 0xFF 0x00 and fill bytes", insert: 0xFFD4FF00FFFF, size: 6);
+    pastScan(run: ref run, name: single, what: "a restart marker, a fill byte before 0xFF 0x00 and a byte", insert: 0xFFD4FFFF0041, size: 6);
     pastScan(run: ref run, name: single, what: "a restart marker, a byte and a comment", insert: 0xFFD441FFFE0002, size: 7);
     afterScan(run: ref run, name: several, what: "a restart marker and a byte", insert: 0xFFD441, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
     afterScan(run: ref run, name: "grey-33x29-dc-only.jpg", what: "a restart marker and a byte", insert: 0xFFD441, size: 3, kind: ImageErrorKind::ChunkType, past: 2);
@@ -470,8 +482,7 @@ fn string atLimit(const ref DynamicArray<uint8> file, bool grey, int64 most, boo
         case Ok(value: _): fits && !onWeb() ? "" : "a limit of ${most}: decoded, where it is refused";
         case Err(error: e): {
             string msg = e.message();
-            bool held = onWeb() ? e.kind() == ImageErrorKind::Unsupported
-                                : !fits && e.kind() == ImageErrorKind::Limit && e.at() == frame;
+            bool held = fits ? onWeb() && passedCheck(e: e) : e.kind() == ImageErrorKind::Limit && e.at() == frame;
             := held ? "" : "a limit of ${most}: refused (${msg})";
         }
     };
@@ -482,9 +493,10 @@ fn DynamicArray<uint8> fixture(const ref string name) {
     return match (give read) { case Ok(value: b): give b; case Err(error: e): DynamicArray.empty(); };
 }
 
-// Fixture `name`, decoded within `need` bytes and refused within one fewer.
-fn void limitOne(ref Run run, const ref string name, bool grey, int64 need) {
+// Fixture `name`, decoded within `native` bytes and refused within one fewer, or on the web within `web`.
+fn void limitOne(ref Run run, const ref string name, bool grey, int64 native, int64 web) {
     DynamicArray<uint8> file = fixture(name: name);
+    int64 need = onWeb() ? web : native;
     string why = atLimit(file: file, grey: grey, most: need, fits: true);
     if (why.isEmpty()) { why = atLimit(file: file, grey: grey, most: need - 1, fits: false); }
     string how = grey ? ", keepGrey" : "";
@@ -503,18 +515,19 @@ fn void vast(ref Run run, const ref string name) {
 
 // What a decode allocates by the file (§ Decided, 2), each worked out by hand: every block an interleaved scan codes, 64
 // samples of a byte, and in a file of several scans its 64 coefficients of two bytes too; a row of up to four components
-// at the image's width; and the image.
+// at the image's width; and the image. On the web, whatever the file: the browser's picture as the page reads it back, 4
+// bytes a pixel, and the image.
 fn void limitCases(ref Run run) {
     // 3 by 2 blocks, 384; a row, 68; 17 * 13 pixels of 4 bytes, 884, or kept grey of 1, 221
-    limitOne(run: ref run, name: "grey-17x13.jpg", grey: false, need: 384 + 68 + 884);
-    limitOne(run: ref run, name: "grey-17x13.jpg", grey: true, need: 384 + 68 + 221);
+    limitOne(run: ref run, name: "grey-17x13.jpg", grey: false, native: 384 + 68 + 884, web: 884 + 884);
+    limitOne(run: ref run, name: "grey-17x13.jpg", grey: true, native: 384 + 68 + 221, web: 884 + 221);
     // 3 by 2 MCUs of 4 luma blocks and a block of each chroma, 36 blocks, 2304; a row, 132; 33 * 29 pixels, 3828
-    limitOne(run: ref run, name: "ycc420-33x29.jpg", grey: false, need: 2304 + 132 + 3828);
+    limitOne(run: ref run, name: "ycc420-33x29.jpg", grey: false, native: 2304 + 132 + 3828, web: 3828 + 3828);
     // the same blocks, with their coefficients, 4608: progressive, and sequential in three scans
-    limitOne(run: ref run, name: "ycc420-33x29-progressive.jpg", grey: false, need: 2304 + 4608 + 132 + 3828);
-    limitOne(run: ref run, name: "ycc420-33x29-sequential-each.jpg", grey: false, need: 2304 + 4608 + 132 + 3828);
+    limitOne(run: ref run, name: "ycc420-33x29-progressive.jpg", grey: false, native: 2304 + 4608 + 132 + 3828, web: 3828 + 3828);
+    limitOne(run: ref run, name: "ycc420-33x29-sequential-each.jpg", grey: false, native: 2304 + 4608 + 132 + 3828, web: 3828 + 3828);
     // a grey progressive file, 5 by 4 blocks, 1280, and their coefficients, 2560
-    limitOne(run: ref run, name: "grey-33x29-progressive.jpg", grey: true, need: 1280 + 2560 + 132 + 957);
+    limitOne(run: ref run, name: "grey-33x29-progressive.jpg", grey: true, native: 1280 + 2560 + 132 + 957, web: 3828 + 957);
     vast(run: ref run, name: "grey-17x13.jpg");
     vast(run: ref run, name: "ycc420-33x29.jpg");
     vast(run: ref run, name: "ycc420-33x29-progressive.jpg");

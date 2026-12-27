@@ -2,10 +2,9 @@
 // without SIMD) at the browsers' settings, ported from its source, so a file decodes byte for byte as libjpeg-turbo
 // decodes it (tests/src/expected_jpeg.kama, from tools/reference/jpeg.sh).
 //
-// The header is readHeader's (image::jpeg), which refuses what libjpeg-turbo's marker reader refuses up to the frame
-// header. The decode then reads every marker from the start, as jdmarker.c's read_markers does: the tables (get_dqt,
-// get_dht, get_dri), the scan header (get_sos) and its entropy-coded data, block by block (jdhuff.c's decode_mcu_slow),
-// each block dequantized and turned to samples (idct.kama), then the markers after the scan to EOI.
+// Every marker, table and scan header is markers.kama's to read, and to refuse. The decode reads each scan's
+// entropy-coded data between them, block by block (jdhuff.c's decode_mcu_slow), each block dequantized and turned to
+// samples (idct.kama).
 //
 // It reaches, so far, ROADMAP_DETAIL.md § IMG-4's steps 2 to 7: one component or three, each sampled at any whole
 // factor of the image's, sequential in one scan or several, or progressive, with block smoothing, with a restart
@@ -15,274 +14,15 @@ import {
     std::collections::ConstView, std::collections::FixedArray,
     std::num::wrappingAddI32,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::DecodeOptions,
-    image::jpeg::readHeader, image::jpeg::JpegHeader,
+    Frame, ScanBand, Pass, PREVIOUS, readFrame, beginScan, nextScan, fault,
     HuffTables, BitReader, extend, NATURAL, idctBlock, dcFirst, acFirst, dcRefine, acRefine, smoothingOk, smoothed,
 };
 
 export { decode };
 
-fn ImageError fault(ImageErrorKind kind, isize at) { return ImageError.make(kind: kind, at: cast<int64>(at), chunk: 0); }
-
 fn Result<Image, ImageError> refuse(ImageErrorKind kind, isize at) { return Result::Err(error: fault(kind: kind, at: at)); }
 
-fn isize be16(ConstView<uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
-
 fn isize roundUp(isize a, isize b) { return (a + b - 1) / b; }
-
-// The tables and the frame, as the markers before a scan give them.
-type resource Frame {
-    FixedArray<int32> quant;      // 4 tables of 64 multipliers, in natural order, as get_dqt keeps them
-    FixedArray<bool> quantDefined;
-    HuffTables huff;
-    isize restart = 0;
-    // the frame header's components: id, sampling factors and quantization table
-    isize count = 0;
-    FixedArray<isize> ids;
-    FixedArray<isize> across;
-    FixedArray<isize> down;
-    FixedArray<isize> table;
-    // examine_app0's JFIF and examine_app14's Adobe marker, its transform, and where it is
-    bool sawJfif = false;
-    bool sawAdobe = false;
-    isize transform = 0;
-    isize adobeAt = 0;
-
-    friend decode[huff, restart, count, ids, across, down, table, quant, quantDefined, sawJfif, sawAdobe, transform, adobeAt];
-    friend readDqt[quant, quantDefined];
-    friend readDht[huff];
-    friend tableOrSkip[restart, sawJfif, sawAdobe, transform, adobeAt];
-    friend readScan[count, ids];
-
-    public ctor make() {
-        this.quant = FixedArray.make(size: 4 * 64);
-        this.quantDefined = FixedArray.make(size: 4);
-        this.huff = HuffTables.make();
-        this.ids = FixedArray.make(size: 4);
-        this.across = FixedArray.make(size: 4);
-        this.down = FixedArray.make(size: 4);
-        this.table = FixedArray.make(size: 4);
-    }
-}
-
-// get_dqt: the segment's tables, at `data` for `size` bytes, 8 or 16 bits a multiplier. Refused where it names a table
-// past the fourth (JERR_DQT_INDEX), or its length does not end on a table's end (JERR_BAD_LENGTH).
-fn Optional<ImageError> readDqt(ConstView<uint8> b, isize data, isize size, ref Frame f) {
-    isize at = data;
-    isize end = data + size;
-    while (at < end) {
-        isize n = cast<isize>(b[at] & 15);
-        bool wide = (b[at] >> 4) != 0;
-        if (n >= 4) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: at)); }
-        isize need = wide ? 128 : 64;
-        if (end - at - 1 < need) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: at)); }
-        at = at + 1;
-        for (isize i = 0; i < 64; i = i + 1) {
-            int32 v = wide ? cast<int32>(be16(b: b, at: at + 2 * i)) : cast<int32>(b[at + i]);
-            f.quant[n * 64 + cast<isize>(NATURAL[i])] = v;
-        }
-        f.quantDefined[n] = true;
-        at = at + need;
-    }
-    return Optional::None;
-}
-
-// get_dht: the segment's tables. Refused where a table's counts pass 256 or the segment (JERR_BAD_HUFF_TABLE), it names
-// a table past the fourth (JERR_DHT_INDEX), or its length does not end on a table's end (JERR_BAD_LENGTH).
-fn Optional<ImageError> readDht(ConstView<uint8> b, isize data, isize size, ref Frame f) {
-    isize at = data;
-    isize left = size;
-    while (left > 16) {
-        isize index = cast<isize>(b[at]);
-        InlineArray<int32>#(17) counts = [0; 17];
-        isize count = 0;
-        for (isize i = 1; i <= 16; i = i + 1) {
-            counts[i] = cast<int32>(b[at + i]);
-            count = count + cast<isize>(b[at + i]);
-        }
-        left = left - 17;
-        if (count > 256 || count > left) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: at)); }
-        bool ac = (index & 0x10) != 0;
-        isize slot = ac ? index - 0x10 : index;
-        if (slot < 0 || slot >= 4) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: at)); }
-        f.huff.define(slot: ac ? 4 + slot : slot, lengths: counts, values: b.slice(from: at + 17, count: count));
-        at = at + 17 + count;
-        left = left - count;
-    }
-    if (left != 0) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: at)); }
-    return Optional::None;
-}
-
-// The marker at `from`, as readHeader reads one: its code into `code`, and the byte after it. Fill bytes of 0xFF
-// before it are passed over; a byte that is not 0xFF where a marker belongs, or 0xFF 0x00, is no marker's (ChunkType).
-fn Result<isize, ImageError> marker(ConstView<uint8> b, isize from, ref uint8 code) {
-    isize n = b.length();
-    isize at = from;
-    if (at >= n) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
-    if (b[at] != 0xFF) { return Result::Err(error: fault(kind: ImageErrorKind::ChunkType, at: at)); }
-    while (at < n && b[at] == 0xFF) { at = at + 1; }
-    if (at >= n) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
-    if (b[at] == 0x00) { return Result::Err(error: fault(kind: ImageErrorKind::ChunkType, at: at)); }
-    code = b[at];
-    return Result::Ok(value: at + 1);
-}
-
-// The length of the segment at `at` (its length's first byte), checked to hold its own two bytes and to fit the file.
-fn Result<isize, ImageError> segmentLength(ConstView<uint8> b, isize at) {
-    isize n = b.length();
-    if (n - at < 2) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
-    isize length = be16(b: b, at: at);
-    if (length < 2) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at)); }
-    if (n - at < length) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
-    return Result::Ok(value: length);
-}
-
-// A segment between markers, at its length: its tables read (DQT, DHT, DRI), any other passed over by its length.
-// The byte after it.
-fn Result<isize, ImageError> tableOrSkip(ConstView<uint8> b, uint8 code, isize at, ref Frame f) {
-    Result<isize, ImageError> lr = segmentLength(b: b, at: at);
-    isize length = match (lr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-    Optional<ImageError> wrong = Optional::None;
-    if (code == 0xDB) { wrong = readDqt(b: b, data: at + 2, size: length - 2, f: ref f); }
-    if (code == 0xC4) { wrong = readDht(b: b, data: at + 2, size: length - 2, f: ref f); }
-    if (code == 0xDD) {
-        if (length != 4) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at)); }
-        f.restart = be16(b: b, at: at + 2);
-    }
-    // examine_app0 and examine_app14, on the first 14 bytes of an APP0 or APP14's data
-    isize d = at + 2;
-    if (code == 0xE0 && length - 2 >= 14 && b[d] == 0x4A && b[d + 1] == 0x46 && b[d + 2] == 0x49 && b[d + 3] == 0x46 && b[d + 4] == 0) {
-        f.sawJfif = true;
-    }
-    if (code == 0xEE && length - 2 >= 12 && b[d] == 0x41 && b[d + 1] == 0x64 && b[d + 2] == 0x6F && b[d + 3] == 0x62
-        && b[d + 4] == 0x65) {
-        f.sawAdobe = true;
-        f.transform = cast<isize>(b[d + 11]);
-        f.adobeAt = d + 11;
-    }
-    match (wrong) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
-    return Result::Ok(value: at + length);
-}
-
-// A segment read_markers reads or passes over by its length: DHT, DAC, DQT, DNL, DRI, COM and APPn.
-fn bool lengthed(uint8 code) {
-    return code == 0xC4 || code == 0xCC || code == 0xDB || code == 0xDC || code == 0xDD || code == 0xFE
-           || (code >= 0xE0 && code <= 0xEF);
-}
-
-// A frame header of any process: SOF0 to SOF15 but DHT (0xC4), JPG (0xC8) and DAC (0xCC).
-fn bool frameMarker(uint8 code) {
-    return (code >= 0xC0 && code <= 0xC3) || (code >= 0xC5 && code <= 0xC7) || (code >= 0xC9 && code <= 0xCB)
-           || (code >= 0xCD && code <= 0xCF);
-}
-
-// A scan's band and successive approximation, as get_sos reads them, and where its entropy-coded data starts.
-type value ScanBand {
-    public isize ss = 0;
-    public isize se = 0;
-    public isize ah = 0;
-    public isize al = 0;
-    public isize data = 0;
-
-    public ctor make() { }
-}
-
-// Where a file's progression keeps each component's bits before its last scan, after the four components' own.
-comptime isize PREVIOUS = 4 * 64;
-
-// How a scan's blocks are decoded: a sequential scan's whole (jdhuff.c), or a progressive scan's first pass or
-// refinement of the DC coefficient or of an AC band (jdphuff.c).
-type enum Pass { Sequential, DcFirst, AcFirst, DcRefine, AcRefine }
-
-// get_sos at `at`, its length's first byte: its length, its components, each a frame component named once, and their
-// tables, then Ss, Se, Ah and Al into `band`. Each component is the first frame component of its id from the scan's own
-// place on (`!cinfo->cur_comp_info[ci]`), never one the scan named already (JERR_BAD_COMPONENT_ID). The number of its
-// components.
-fn Result<isize, ImageError> readScan(ConstView<uint8> b, isize at, const ref Frame f, ref FixedArray<isize> inFrame,
-                                      ref FixedArray<isize> dcOf, ref FixedArray<isize> acOf, ref ScanBand band) {
-    Result<isize, ImageError> sr = segmentLength(b: b, at: at);
-    isize length = match (sr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-    if (length < 3) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at)); }
-    isize inScan = cast<isize>(b[at + 2]);
-    if (length != inScan * 2 + 6 || inScan < 1 || inScan > 4) {
-        return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at));
-    }
-    for (isize i = 0; i < 4; i = i + 1) { inFrame[i] = -1; }
-    for (isize i = 0; i < inScan; i = i + 1) {
-        isize cc = cast<isize>(b[at + 3 + 2 * i]);
-        isize found = -1;
-        for (isize ci = i; ci < f.count && ci < 4 && found < 0; ci = ci + 1) { if (f.ids[ci] == cc) { found = ci; } }
-        for (isize pi = 0; pi < i; pi = pi + 1) { if (inFrame[pi] == found) { found = -1; } }
-        if (found < 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at + 3 + 2 * i)); }
-        inFrame[i] = found;
-        isize tables = cast<isize>(b[at + 4 + 2 * i]);
-        dcOf[i] = tables >> 4;
-        acOf[i] = tables & 15;
-    }
-    isize spectral = at + 3 + 2 * inScan;
-    band.ss = cast<isize>(b[spectral]);
-    band.se = cast<isize>(b[spectral + 1]);
-    band.ah = cast<isize>(b[spectral + 2] >> 4);
-    band.al = cast<isize>(b[spectral + 2] & 15);
-    band.data = at + length;
-    return Result::Ok(value: inScan);
-}
-
-// start_pass_phuff_decoder, for a progressive scan: its band and approximation checked, a DC band of the DC
-// coefficient alone, an AC band within 1 to 63 of one component, a refinement's Al its Ah less 1 and any Al at most 13
-// (JERR_BAD_PROGRESSION); then each of its components' progression, `bits` (coef_bits) moved to the scan's Al, where
-// libjpeg-turbo warns of an AC scan before the component's first DC scan, or a scan whose Ah is not the Al its
-// coefficients were last sent at (JWRN_BOGUS_PROGRESSION). What each component's first ten coefficients' bits were
-// before the scan is kept from PREVIOUS on, 0 in the file's `first` scan (prev_coef_bit_ptr), for block smoothing where
-// the scan is cut short. Its tables are checked before the warnings, since
-// libjpeg-turbo reads on past a warning and refuses a table it has not (JERR_NO_HUFF_TABLE): a first DC scan's DC
-// tables and an AC scan's AC table, a DC refinement needing none. Each is refused at the scan's Ss, or a table at its
-// component's.
-fn Optional<ImageError> progression(ref HuffTables t, const ref ScanBand band, isize inScan, const ref FixedArray<isize> inFrame,
-                                    const ref FixedArray<isize> dcOf, const ref FixedArray<isize> acOf, isize header,
-                                    ref FixedArray<int32> bits, bool first, ref Pass pass) {
-    isize spectral = header + 3 + 2 * inScan;
-    bool dcBand = band.ss == 0;
-    bool bad = false;
-    if (dcBand) {
-        if (band.se != 0) { bad = true; }
-    } else {
-        if (band.ss > band.se || band.se >= 64) { bad = true; }
-        if (inScan != 1) { bad = true; }
-    }
-    if (band.ah != 0 && band.al != band.ah - 1) { bad = true; }
-    if (band.al > 13) { bad = true; }
-    if (bad) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: spectral)); }
-    for (isize i = 0; i < inScan; i = i + 1) {
-        if (dcBand && band.ah == 0) {
-            isize dc = dcOf[i];
-            if (dc >= 4 || !t.has(slot: dc) || !t.derive(slot: dc, dc: true)) {
-                return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: header + 4 + 2 * i));
-            }
-        }
-        if (!dcBand) {
-            isize ac = acOf[i];
-            if (ac >= 4 || !t.has(slot: 4 + ac) || !t.derive(slot: 4 + ac, dc: false)) {
-                return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: header + 4 + 2 * i));
-            }
-        }
-    }
-    for (isize i = 0; i < inScan; i = i + 1) {
-        isize c = inFrame[i];
-        if (!dcBand && bits[c * 64] < 0) { return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: spectral)); }
-        for (isize k = 0; k < 10; k = k + 1) { bits[PREVIOUS + c * 64 + k] = first ? 0 : bits[c * 64 + k]; }
-        for (isize k = band.ss; k <= band.se; k = k + 1) {
-            int32 was = bits[c * 64 + k];
-            int32 expected = was < 0 ? 0 : was;
-            if (cast<int32>(band.ah) != expected) {
-                return Optional::Some(value: fault(kind: ImageErrorKind::Header, at: spectral));
-            }
-            bits[c * 64 + k] = cast<int32>(band.al);
-        }
-    }
-    if (band.ah == 0) { pass = dcBand ? Pass::DcFirst : Pass::AcFirst; }
-    else { pass = dcBand ? Pass::DcRefine : Pass::AcRefine; }
-    return Optional::None;
-}
 
 // One block of a scan into `coefs` at `at`, as its pass decodes it. False where a first DC scan's sum passes int's
 // range (JERR_BAD_DCT_COEF).
@@ -420,150 +160,25 @@ fn bool restartIfDue(ref BitReader r, ConstView<uint8> bytes, isize interval, bo
     return true;
 }
 
-// The first byte from `from` on that is a marker's, the 0xFF before its code or before its fill bytes, any other byte
-// and any 0xFF 0x00 passed over as next_marker passes them; or the file's length where none is.
-fn isize nextMarker(ConstView<uint8> b, isize from) {
-    isize n = b.length();
-    isize at = from;
-    while (at < n) {
-        if (b[at] != 0xFF) { at = at + 1; continue; }
-        isize code = at + 1;
-        while (code < n && b[code] == 0xFF) { code = code + 1; }
-        if (code >= n || b[code] != 0x00) { return at; }
-        at = code + 1;
-    }
-    return n;
-}
-
-// The markers after a scan, from `from`: tables and other segments, to the next scan of a file of several (`multi`), its
-// header read (`header`, and readScan's), or to EOI; never another frame, or a second scan of a file of one
-// (JERR_EOI_EXPECTED). The next scan's number of components, or 0 at EOI. Refused as Truncated where the file ends in
-// a segment, none of it read, or before one. In a file of one scan the bytes after a restart marker are read past to the
-// next marker: the scan holds more than its frame, "extra lines at the bottom" (RFC 2435 § 3.1.9), and nothing after it
-// changes the picture. In a file of several they may be a table whose marker was damaged, and are refused as junk
-// (AGENTS.image.md § Decided, 9, 2026-12-26).
-fn Result<isize, ImageError> nextScan(ConstView<uint8> bytes, isize from, bool multi, ref Frame f, ref isize header,
-                                      ref FixedArray<isize> inFrame, ref FixedArray<isize> dcOf, ref FixedArray<isize> acOf,
-                                      ref ScanBand band) {
-    isize at = from;
-    while (true) {
-        uint8 code = 0;
-        Result<isize, ImageError> mr = marker(b: bytes, from: at, code: ref code);
-        isize after = match (mr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-        if (code == 0xD9) { return Result::Ok(value: 0); }
-        if (code == 0x01) {
-            at = after;
-        } else if (code >= 0xD0 && code <= 0xD7) {
-            at = multi ? after : nextMarker(b: bytes, from: after);
-        } else if (lengthed(code: code)) {
-            Result<isize, ImageError> tr = tableOrSkip(b: bytes, code: code, at: after, f: ref f);
-            at = match (tr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-        } else if (code == 0xDA && multi) {
-            header = after;
-            return readScan(b: bytes, at: after, f: f, inFrame: ref inFrame, dcOf: ref dcOf, acOf: ref acOf, band: ref band);
-        } else if (code == 0xDA || code == 0xD8 || frameMarker(code: code)) {
-            return Result::Err(error: fault(kind: ImageErrorKind::ChunkOrder, at: after - 2));
-        } else {
-            return Result::Err(error: fault(kind: ImageErrorKind::Unsupported, at: after - 2));
-        }
-    }
-}
-
 fn uint8 clamped(int64 v) { return v < 0 ? 0 : (v > 255 ? 255 : truncate<uint8>(v)); }
 
 fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
-    Result<JpegHeader, ImageError> hr = readHeader(bytes: bytes);
-    JpegHeader h = match (hr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-    isize sof = cast<isize>(h.frameOffset());
-    // refused on every leg, as both browsers' libjpeg-turbo refuses them; IMG-15's; then the steps not yet built
-    if (h.arithmetic() || h.lossless() || h.bitDepth() != 8 || h.components() == 4) {
-        return refuse(kind: ImageErrorKind::Unsupported, at: sof);
-    }
-    Frame f = Frame.make();
-    // the frame header's components, as readHeader checked them: its length, count and sampling factors
-    f.count = h.components();
-    isize maxAcross = 1;
-    isize maxDown = 1;
-    for (isize i = 0; i < f.count; i = i + 1) {
-        isize c = sof + 10 + 3 * i;
-        f.ids[i] = cast<isize>(bytes[c]);
-        f.across[i] = cast<isize>(bytes[c + 1] >> 4);
-        f.down[i] = cast<isize>(bytes[c + 1] & 15);
-        f.table[i] = cast<isize>(bytes[c + 2]);
-        if (f.across[i] > maxAcross) { maxAcross = f.across[i]; }
-        if (f.down[i] > maxDown) { maxDown = f.down[i]; }
-    }
-    // every marker from the start to the scan, its tables read
-    isize at = 2;
-    isize scan = -1;
-    while (scan < 0) {
-        uint8 code = 0;
-        Result<isize, ImageError> mr = marker(b: bytes, from: at, code: ref code);
-        isize after = match (mr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-        isize here = after - 2;
-        if (code == 0xDA) {
-            scan = after;
-        } else if (frameMarker(code: code)) {
-            if (here != sof) { return refuse(kind: ImageErrorKind::ChunkOrder, at: here); }
-            Result<isize, ImageError> lr = segmentLength(b: bytes, at: after);
-            isize length = match (lr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-            at = after + length;
-        } else if (code == 0x01 || (code >= 0xD0 && code <= 0xD7)) {
-            at = after;
-        } else if (lengthed(code: code)) {
-            Result<isize, ImageError> tr = tableOrSkip(b: bytes, code: code, at: after, f: ref f);
-            at = match (tr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-        } else if (code == 0xD8 || code == 0xD9) {
-            return refuse(kind: ImageErrorKind::ChunkOrder, at: here);
-        } else {
-            return refuse(kind: ImageErrorKind::Unsupported, at: here);
-        }
-    }
+    Result<Frame, ImageError> fr = readFrame(bytes: bytes);
+    Frame f = match (give fr) { case Ok(value: v): give v; case Err(error: e): { return Result::Err(error: e); } };
     isize n = f.count;
-    bool progressive = h.progressive();
-    // the first scan's header (get_sos), read before the colour model is guessed, as jpeg_read_header reads it
-    FixedArray<isize> inFrame = FixedArray.make(size: 4);
-    FixedArray<isize> dcOf = FixedArray.make(size: 4);
-    FixedArray<isize> acOf = FixedArray.make(size: 4);
-    ScanBand band = ScanBand.make();
-    Result<isize, ImageError> sr = readScan(b: bytes, at: scan, f: f, inFrame: ref inFrame, dcOf: ref dcOf, acOf: ref acOf,
-                                            band: ref band);
-    isize inScan = match (sr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
-    // the colour model, as default_decompress_parms guesses it: JFIF is YCbCr; else an Adobe marker's transform, 0 RGB
-    // and 1 YCbCr, where libjpeg-turbo warns of any other (JWRN_ADOBE_XFORM); else ids 'R', 'G' and 'B' are RGB, and
-    // any others YCbCr
-    bool rgb = false;
-    if (n == 3) {
-        if (f.sawJfif) { rgb = false; }
-        else if (f.sawAdobe) {
-            if (f.transform > 1) { return refuse(kind: ImageErrorKind::Header, at: f.adobeAt); }
-            rgb = f.transform == 0;
-        } else {
-            rgb = f.ids[0] == 82 && f.ids[1] == 71 && f.ids[2] == 66;
-        }
-    }
-    // each component's upsampling, as jinit_upsampler chooses it; a factor that is no whole multiple of the
-    // component's is refused (JERR_FRACT_SAMPLE_NOTIMPL)
-    for (isize i = 0; i < n; i = i + 1) {
-        if (maxAcross % f.across[i] != 0 || maxDown % f.down[i] != 0) {
-            return refuse(kind: ImageErrorKind::Unsupported, at: sof + 11 + 3 * i);
-        }
-    }
-
-    // each component's blocks, as jdinput.c's initial_setup counts them: its real blocks (width_in_blocks and
-    // height_in_blocks), and every block an interleaved scan codes, past the image's edge too, the MCUs whole
-    isize width = h.width();
-    isize height = h.height();
-    isize mcusAcross = roundUp(a: width, b: maxAcross * 8);
-    isize mcusDown = roundUp(a: height, b: maxDown * 8);
-    FixedArray<isize> wide = FixedArray.make(size: 4);
-    FixedArray<isize> tall = FixedArray.make(size: 4);
+    isize width = f.width;
+    isize height = f.height;
+    isize maxAcross = f.maxAcross;
+    isize maxDown = f.maxDown;
+    isize mcusAcross = f.mcusAcross;
+    isize mcusDown = f.mcusDown;
+    bool progressive = f.progressive;
+    bool multi = f.multi;
+    // every block an interleaved scan codes, past the image's edge too, the MCUs whole
     FixedArray<isize> padAcross = FixedArray.make(size: 4);
     FixedArray<isize> stride = FixedArray.make(size: 4);
     int64 inBlocks = 0;
     for (isize c = 0; c < n; c = c + 1) {
-        wide[c] = roundUp(a: width * f.across[c], b: maxAcross * 8);
-        tall[c] = roundUp(a: height * f.down[c], b: maxDown * 8);
         padAcross[c] = mcusAcross * f.across[c];
         stride[c] = padAcross[c] * 8;
         inBlocks = inBlocks + cast<int64>(stride[c]) * cast<int64>(mcusDown * f.down[c] * 8);
@@ -571,7 +186,6 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     // a progressive file, or one whose first scan holds some of its components alone (has_multiple_scans), holds every
     // component's coefficients until its last scan, as jdcoefct.c's whole-image buffer does, every block an interleaved
     // scan codes among them; a file of one scan is turned to samples block by block (decompress_onepass)
-    bool multi = progressive || inScan < n;
     bool grey = options.keepGrey && n == 1;
     isize channels = grey ? 1 : 4;
     // what the decode holds at once, by the file: every block's 64 samples, and where every scan is held first its 64
@@ -580,23 +194,13 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     int64 need = inBlocks * (multi ? 3 : 1) + cast<int64>(4 * width)
                  + cast<int64>(width) * cast<int64>(height) * cast<int64>(channels);
     Optional<isize> reached = try cast<isize>(need);
-    if (need > options.limits.maxBytes || reached.isNone()) { return refuse(kind: ImageErrorKind::Limit, at: sof); }
+    if (need > options.limits.maxBytes || reached.isNone()) { return refuse(kind: ImageErrorKind::Limit, at: f.sof); }
     // where each component's samples start, and its coefficients
     FixedArray<isize> planeAt = FixedArray.make(size: 4);
     for (isize c = 1; c < n; c = c + 1) { planeAt[c] = planeAt[c - 1] + stride[c - 1] * mcusDown * f.down[c - 1] * 8; }
     FixedArray<uint8> planes = FixedArray.make(size: cast<isize>(inBlocks));
     FixedArray<int16> coefs = FixedArray.make(size: multi ? cast<isize>(inBlocks) : 0);
     FixedArray<int16> block = FixedArray.make(size: 64);
-    // each component's quantization table, latched at its first scan (jdinput.c's latch_quant_tables), and its
-    // progression (coef_bits): for each coefficient in zigzag order, -1 where no scan has sent it, else the Al its last
-    // scan sent it at; and from PREVIOUS on, what each was before its component's last scan
-    FixedArray<int32> quant = FixedArray.make(size: 4 * 64);
-    FixedArray<bool> latched = FixedArray.make(size: 4);
-    FixedArray<int32> coefBits = FixedArray.make(size: 2 * PREVIOUS);
-    for (isize k = 0; k < 2 * PREVIOUS; k = k + 1) { coefBits[k] = -1; }
-    // the standard's Huffman tables in slots 0 and 1 where the file defines none, for a sequential file alone
-    // (jinit_huff_decoder; jinit_phuff_decoder installs none)
-    if (!progressive) { f.huff.standard(); }
     FixedArray<int32> last = FixedArray.make(size: 4);
 
     // with `partial`, a file that ends early is read to its end (AGENTS.image.md § Decided, 9), as libjpeg-turbo reads one
@@ -605,59 +209,21 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     bool cut = false;
     bool ran = false;
     isize lastGood = 0;
-    isize scans = 1;
-    isize header = scan;
     bool ended = false;
     while (!ended) {
-        // per_scan_setup: an interleaved scan's MCU holds at most 10 blocks (D_MAX_BLOCKS_IN_MCU, JERR_BAD_MCU_SIZE)
-        if (inScan > 1) {
-            isize blocks = 0;
-            for (isize i = 0; i < inScan; i = i + 1) { blocks = blocks + f.across[inFrame[i]] * f.down[inFrame[i]]; }
-            if (blocks > 10) { return refuse(kind: ImageErrorKind::Header, at: sof); }
-        }
-        // latch_quant_tables, for each of the scan's components not yet latched (JERR_NO_QUANT_TABLE)
-        for (isize i = 0; i < inScan; i = i + 1) {
-            isize c = inFrame[i];
-            if (!latched[c]) {
-                isize q = f.table[c];
-                if (q >= 4 || !f.quantDefined[q]) { return refuse(kind: ImageErrorKind::Header, at: sof + 12 + 3 * c); }
-                for (isize k = 0; k < 64; k = k + 1) { quant[c * 64 + k] = f.quant[q * 64 + k]; }
-                latched[c] = true;
-            }
-        }
-        // the entropy decoder's start_pass
-        Pass pass = Pass::Sequential;
-        if (!progressive) {
-            // the scan's tables (JERR_NO_HUFF_TABLE, JERR_BAD_HUFF_TABLE). Its Ss, Se, Ah and Al are read as 0, 63, 0
-            // and 0 whatever they hold, as libjpeg-turbo reads them, warning where they are not (JWRN_NOT_SEQUENTIAL:
-            // "there are some baseline files out there with all zeroes in these bytes", jdhuff.c:86-92; AGENTS.image.md
-            // § Decided, 9, 2026-12-26)
-            for (isize i = 0; i < inScan; i = i + 1) {
-                isize dc = dcOf[i];
-                isize ac = acOf[i];
-                if (dc >= 4 || !f.huff.has(slot: dc) || ac >= 4 || !f.huff.has(slot: 4 + ac)) {
-                    return refuse(kind: ImageErrorKind::Header, at: header + 4 + 2 * i);
-                }
-                if (!f.huff.derive(slot: dc, dc: true) || !f.huff.derive(slot: 4 + ac, dc: false)) {
-                    return refuse(kind: ImageErrorKind::Header, at: header + 4 + 2 * i);
-                }
-            }
-        } else {
-            Optional<ImageError> wrong = progression(t: ref f.huff, band: band, inScan: inScan, inFrame: inFrame, dcOf: dcOf,
-                                                     acOf: acOf, header: header, bits: ref coefBits, first: scans == 1,
-                                                     pass: ref pass);
-            match (wrong) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
-        }
+        Optional<ImageError> wrong = beginScan(f: ref f);
+        match (wrong) { case Some(value: e): { return Result::Err(error: e); } case None: { } };
 
         // the scan's MCUs: an interleaved scan's whole, each its components' blocks, and a lone component's blocks to its
         // own edge, one an MCU (per_scan_setup)
-        BitReader r = BitReader.at(first: band.data);
+        BitReader r = BitReader.at(first: f.band.data);
+        isize inScan = f.inScan;
         for (isize i = 0; i < 4; i = i + 1) { last[i] = 0; }
         int32 eobrun = 0;
         isize toGo = f.restart;
         int32 due = 0;
-        isize rowsOfMcus = inScan == 1 ? tall[inFrame[0]] : mcusDown;
-        isize mcusOfRow = inScan == 1 ? wide[inFrame[0]] : mcusAcross;
+        isize rowsOfMcus = inScan == 1 ? f.tall[f.inFrame[0]] : mcusDown;
+        isize mcusOfRow = inScan == 1 ? f.wide[f.inFrame[0]] : mcusAcross;
         for (isize my = 0; my < rowsOfMcus; my = my + 1) {
             for (isize mx = 0; mx < mcusOfRow; mx = mx + 1) {
                 if (!restartIfDue(r: ref r, bytes: bytes, interval: f.restart, partial: options.partial, toGo: ref toGo,
@@ -667,9 +233,9 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                 // where a cut file's bits ran out in an MCU before this one, this one is left as it is: zeros in a file
                 // of one scan, what the scans before left in one of several (insufficient_data)
                 bool left = r.overran();
-                if (!left) { lastGood = inScan == 1 ? my / f.down[inFrame[0]] : my; }
+                if (!left) { lastGood = inScan == 1 ? my / f.down[f.inFrame[0]] : my; }
                 for (isize i = 0; i < inScan; i = i + 1) {
-                    isize c = inFrame[i];
+                    isize c = f.inFrame[i];
                     isize uAcross = inScan == 1 ? 1 : f.across[c];
                     isize vDown = inScan == 1 ? 1 : f.down[c];
                     for (isize v = 0; v < vDown; v = v + 1) {
@@ -679,15 +245,15 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                             int32 dcLast = last[i];
                             bool fits = true;
                             if (multi && !left) {
-                                fits = unit(pass: pass, r: ref r, bytes: bytes, t: f.huff, dc: dcOf[i], ac: acOf[i], band: band,
+                                fits = unit(pass: f.pass, r: ref r, bytes: bytes, t: f.huff, dc: f.dcOf[i], ac: f.acOf[i], band: f.band,
                                             last: ref dcLast, eobrun: ref eobrun, coefs: ref coefs,
                                             at: planeAt[c] + (by * padAcross[c] + bx) * 64);
                             }
                             if (!multi) {
                                 for (isize k = 0; k < 64; k = k + 1) { block[k] = 0; }
                                 if (!left) {
-                                    fits = unit(pass: pass, r: ref r, bytes: bytes, t: f.huff, dc: dcOf[i], ac: acOf[i],
-                                                band: band, last: ref dcLast, eobrun: ref eobrun, coefs: ref block, at: 0);
+                                    fits = unit(pass: f.pass, r: ref r, bytes: bytes, t: f.huff, dc: f.dcOf[i], ac: f.acOf[i],
+                                                band: f.band, last: ref dcLast, eobrun: ref eobrun, coefs: ref block, at: 0);
                                 }
                             }
                             last[i] = dcLast;
@@ -697,7 +263,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                                 return refuse(kind: r.atFileEnd() ? ImageErrorKind::Truncated : ImageErrorKind::Data, at: r.end());
                             }
                             if (!multi) {
-                                idctBlock(coef: block, c0: 0, quant: quant, q0: c * 64, out: ref planes,
+                                idctBlock(coef: block, c0: 0, quant: f.quant, q0: c * 64, out: ref planes,
                                           at: planeAt[c] + by * 8 * stride[c] + bx * 8, stride: stride[c]);
                             }
                         }
@@ -714,26 +280,23 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
             cut = true;
             ended = true;
         } else {
-            Result<isize, ImageError> nr = nextScan(bytes: bytes, from: next, multi: multi, f: ref f, header: ref header,
-                                                    inFrame: ref inFrame, dcOf: ref dcOf, acOf: ref acOf, band: ref band);
-            inScan = match (nr) {
-                case Ok(value: v): v;
-                case Err(error: e): {
+            Optional<ImageError> lost = nextScan(bytes: bytes, from: next, f: ref f);
+            match (lost) {
+                case Some(value: e): {
                     if (!options.partial || e.kind() != ImageErrorKind::Truncated) { return Result::Err(error: e); }
                     cut = true;
-                    := 0;
+                    ended = true;
                 }
+                case None: { ended = f.inScan == 0; }
             };
-            ended = inScan == 0;
-            if (!ended) { scans = scans + 1; }
         }
     }
     // whether any of a cut file's picture is missing (`Image.isPartial()`): a scan's bits, a component no scan sent, or a
     // progressive file's coefficient not known in full
     bool missing = ran;
     for (isize c = 0; cut && c < n; c = c + 1) {
-        if (!latched[c]) { missing = true; }
-        for (isize k = 0; progressive && k < 64; k = k + 1) { if (coefBits[c * 64 + k] != 0) { missing = true; } }
+        if (!f.latched[c]) { missing = true; }
+        for (isize k = 0; progressive && k < 64; k = k + 1) { if (f.bits[c * 64 + k] != 0) { missing = true; } }
     }
 
     // a file of several scans, once its last is read: each component's real blocks turned to samples (jdcoefct.c's
@@ -743,8 +306,8 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     if (multi) {
         // past the last row a cut scan reached, a component's bits are those before its last scan, and in the file's
         // first scan those of nothing sent (prev_coef_bits_latch)
-        bool smooth = progressive && smoothingOk(n: n, latched: latched, quant: quant, bits: coefBits);
-        for (isize k = 0; scans == 1 && k < PREVIOUS; k = k + 1) { coefBits[PREVIOUS + k] = -1; }
+        bool smooth = progressive && smoothingOk(n: n, latched: f.latched, quant: f.quant, bits: f.bits);
+        for (isize k = 0; f.scans == 1 && k < PREVIOUS; k = k + 1) { f.bits[PREVIOUS + k] = -1; }
         FixedArray<int16> ws = FixedArray.make(size: 64);
         for (isize c = 0; c < n; c = c + 1) {
             isize v = f.down[c];
@@ -752,7 +315,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                 isize known = (ir > lastGood ? PREVIOUS : 0) + c * 64;
                 isize blockRows = v;
                 if (ir == mcusDown - 1) {
-                    blockRows = tall[c] % v;
+                    blockRows = f.tall[c] % v;
                     if (blockRows == 0) { blockRows = v; }
                 }
                 isize count = blockRows * mcusDown;
@@ -763,15 +326,15 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
                     isize above2 = image > 1 ? row - 2 : above;
                     isize below = image < count - 1 ? row + 1 : row;
                     isize below2 = image < count - 2 ? row + 2 : below;
-                    for (isize col = 0; col < wide[c]; col = col + 1) {
+                    for (isize col = 0; col < f.wide[c]; col = col + 1) {
                         isize out = planeAt[c] + row * 8 * stride[c] + col * 8;
                         if (smooth) {
-                            smoothed(coefs: coefs, from: planeAt[c], across: padAcross[c], lastCol: wide[c] - 1, above2: above2,
-                                     above: above, row: row, below: below, below2: below2, col: col, bits: coefBits,
-                                     b0: known, quant: quant, q0: c * 64, ws: ref ws);
-                            idctBlock(coef: ws, c0: 0, quant: quant, q0: c * 64, out: ref planes, at: out, stride: stride[c]);
+                            smoothed(coefs: coefs, from: planeAt[c], across: padAcross[c], lastCol: f.wide[c] - 1, above2: above2,
+                                     above: above, row: row, below: below, below2: below2, col: col, bits: f.bits,
+                                     b0: known, quant: f.quant, q0: c * 64, ws: ref ws);
+                            idctBlock(coef: ws, c0: 0, quant: f.quant, q0: c * 64, out: ref planes, at: out, stride: stride[c]);
                         } else {
-                            idctBlock(coef: coefs, c0: planeAt[c] + (row * padAcross[c] + col) * 64, quant: quant,
+                            idctBlock(coef: coefs, c0: planeAt[c] + (row * padAcross[c] + col) * 64, quant: f.quant,
                                       q0: c * 64, out: ref planes, at: out, stride: stride[c]);
                         }
                     }
@@ -815,7 +378,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
             }
             uint8 c1 = rows[width + x];
             uint8 c2 = rows[2 * width + x];
-            if (rgb) {
+            if (f.rgb) {
                 samples[o] = c0;
                 samples[o + 1] = c1;
                 samples[o + 2] = c2;
@@ -832,7 +395,7 @@ fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOpti
     }
     Result<Image, ImageError> made = Image.fromSamples8(width: width, height: height,
                                                         format: grey ? PixelFormat::R8Unorm : PixelFormat::Rgba8Unorm,
-                                                        alpha: AlphaMode::Opaque, colorSpace: h.colorSpace(), samples: give samples);
+                                                        alpha: AlphaMode::Opaque, colorSpace: f.colorSpace, samples: give samples);
     return match (give made) {
         case Err(error: e): Result::Err(error: e);
         case Ok(value: built): {

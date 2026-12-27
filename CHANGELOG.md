@@ -10,7 +10,7 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `image::jpeg::request` and `DecodeRequest`: a JPEG decoded natively, its samples libjpeg-turbo 3.2.2's byte for byte:
   sequential and progressive, one component or three at any whole sampling, restart intervals and block smoothing, with
   `keepGrey`, `partial` and `DecodeLimits`. A damaged file is refused at its byte; rows past the frame's in a file of one
-  scan, as some cameras write them, are read past. On the web it is refused as
+  scan, as some cameras write them, are read past. On the web a cut or malformed file is refused as natively, and any other as
   `Unsupported` until the browser's decoder is behind it (IMG-4).
 
 ### Changed

@@ -5,8 +5,10 @@
 # Natively, in debug and in release, the sweep then decodes every single-bit flip and every truncation of every fixture
 # libpng decodes, and every single-bit flip of every JPEG fixture, and fails on a trap (tests/src/sweep.kama): in a part
 # for each processor, side by side, which together must make every decode there is. tests/kama.json compiles the package and std at the
-# release level in a debug build (debug.optimize), which keeps kama's overflow traps and bounds checks. Last, every leg's
-# encoded bytes for the encoder's fixed set (tests/src/promise.kama's `encoded` lines) are held to each other's.
+# release level in a debug build (debug.optimize), which keeps kama's overflow traps and bounds checks. The web's check of
+# a JPEG, as node answers with it, is held to the native decoder on every one of those flips (tools/web-check.mjs). Last,
+# every leg's encoded bytes for the encoder's fixed set (tests/src/promise.kama's `encoded` lines) are held to each
+# other's.
 #
 #   tools/test.sh
 #
@@ -107,6 +109,31 @@ gateCase "a sweep short of a part fails" \
 gateCase "a sweep whose part ended early fails" "FAIL the tests (sweep, crafted): image sweep: PNG, 3 files" \
     "$(failed=0; head -1 tests/out/crafted-sweep-0.log | cut -d, -f1,2 > tests/out/crafted-sweep-2.log; swept crafted tests/out/crafted-sweep-2.log | head -1)"
 
+if command -v node >/dev/null 2>&1; then
+    # tools/web-check.mjs, on a crafted fixture's flips: what may differ, and each thing that may not
+    crafted="tests/out/crafted-flips"
+    webCheck() {
+        rm -rf "$crafted"
+        mkdir -p "$crafted/native" "$crafted/node"
+        printf '%s\n' '0 0 77 - -1' "0 1 - header 9" '0 2 - image data 5' '0 3 - image data 5' > "$crafted/native/a.jpg.flips"
+        printf '%b' "$1" > "$crafted/node/a.jpg.flips"
+        node tools/web-check.mjs "$crafted/native" "$crafted/node" | tail -1
+    }
+    gateCase "the web's check that agrees passes" "web-check: 1 files, 4 flips, none disagrees" \
+        "$(webCheck '0 0 - unsupported -1\n0 1 - header 9\n0 2 - unsupported -1\n0 3 - truncated 8\n')"
+    gateCase "one that refuses a file read natively fails" "web-check: 1 disagree, of 4 flips" \
+        "$(webCheck '0 0 - header 9\n0 1 - header 9\n0 2 - unsupported -1\n0 3 - image data 5\n')"
+    gateCase "one that passes a file refused natively fails" "web-check: 1 disagree, of 4 flips" \
+        "$(webCheck '0 0 - unsupported -1\n0 1 - unsupported -1\n0 2 - unsupported -1\n0 3 - image data 5\n')"
+    gateCase "one that names another byte fails" "web-check: 1 disagree, of 4 flips" \
+        "$(webCheck '0 0 - unsupported -1\n0 1 - header 8\n0 2 - unsupported -1\n0 3 - image data 5\n')"
+    gateCase "one that names another kind fails" "web-check: 1 disagree, of 4 flips" \
+        "$(webCheck '0 0 - unsupported -1\n0 1 - truncated 9\n0 2 - unsupported -1\n0 3 - image data 5\n')"
+    gateCase "one whose run ended early fails" "web-check: 1 disagree, of 0 flips" "$(webCheck '0 0 - unsupported -1\n')"
+    gateCase "and its exit status says so" "exit 1" \
+        "$(node tools/web-check.mjs "$crafted/native" "$crafted/node" > /dev/null || echo "exit $?")"
+fi
+
 step "the roadmap"
 must "tools/check-roadmap.sh" sh tools/check-roadmap.sh
 
@@ -170,6 +197,22 @@ for mode in debug release; do
         echo "skip the wasm leg, $mode: no emcc or node on PATH"
     fi
 done
+
+# On the web a JPEG is checked before the browser is asked for its picture (src/jpeg/detail/check.kama), and node, with no
+# browser to ask, answers with the check alone: held to the native decoder's answer on every single-bit flip of every
+# fixture (tools/web-check.mjs), both programs the debug builds, whose traps end a run short.
+step "the web's check of a JPEG beside the native decoder, on every flip"
+if [ -f tests/out/wasm-debug/imagetests.js ] && [ -f "tests/out/native-debug/imagetests$EXE" ]; then
+    rm -rf tests/out/flips
+    mkdir -p tests/out/flips/native tests/out/flips/node
+    # shellcheck disable=SC2016 # the inner shell expands them
+    (cd tests && ls fixtures/jpeg | EXE="$EXE" xargs -P "$parts" -I{} sh -c \
+        '"./out/native-debug/imagetests$EXE" --flips "{}" > "out/flips/native/{}.flips"
+         node out/wasm-debug/imagetests.js --flips "{}" > "out/flips/node/{}.flips"') || true
+    must "the web's check of a JPEG" node tools/web-check.mjs tests/out/flips/native tests/out/flips/node
+else
+    echo "skip the web's check beside the native decoder: a debug leg did not build or was skipped"
+fi
 
 # The encoder's promise: the same bytes on every leg. A leg that printed no encoded line fails, so none passes by
 # printing nothing.
