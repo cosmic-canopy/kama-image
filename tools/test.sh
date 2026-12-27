@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 # tools/test.sh — @kama/image's gate: the roadmap's shape, `kama check` on the package and on its tests, then the tests
 # program built debug and release and run natively, and built for the web, debug and release, and run under node, where
-# its fixtures are embedded. Every leg holds every fixture to libpng's answer (tests/src/expected.kama, from tools/reference/run.sh).
-# Natively, in debug and in release, the sweep then decodes every single-bit flip and every truncation of every fixture
-# libpng decodes, and every single-bit flip of every JPEG fixture, and fails on a trap (tests/src/sweep.kama): in a part
-# for each processor, side by side, which together must make every decode there is. tests/kama.json compiles the package and std at the
-# release level in a debug build (debug.optimize), which keeps kama's overflow traps and bounds checks. The web's check of
-# a JPEG, as node answers with it, is held to the native decoder on every one of those flips (tools/web-check.mjs). Last,
-# every leg's encoded bytes for the encoder's fixed set (tests/src/promise.kama's `encoded` lines) are held to each
-# other's.
+# its fixtures are embedded. Every leg holds every fixture to libpng's answer (tests/src/expected.kama, from
+# tools/reference/run.sh). Natively, in debug and in release, the sweep then decodes every single-bit flip and every
+# truncation of every fixture libpng decodes, and every single-bit flip of every JPEG fixture, and fails on a trap
+# (tests/src/sweep.kama): in a part for each processor, side by side, which together must make every decode there is.
+# tests/kama.json compiles the package and std at the release level in a debug build (debug.optimize), which keeps
+# kama's overflow traps and bounds checks. The web's check of a JPEG, as node answers with it, is held to the native
+# decoder on every one of those flips (tools/web-check.mjs). The page's cases, a JPEG decoded by its browser
+# (tests/src/page_web.kama), then run headless in every browser tools/browsers.mjs finds, debug and release: the pinned
+# Firefox and Chrome for Testing, and Edge and Chrome as installed. Last, every leg's encoded bytes for the encoder's
+# fixed set (tests/src/promise.kama's `encoded` lines) are held to each other's.
 #
 #   tools/test.sh
 #
-# Run it from msys2 UCRT64 on Windows (bash -lic, so emcc and node are on PATH for the wasm leg), or any shell elsewhere.
-# A leg with no `emcc` or `node` is skipped, and says so. Every failure is a FAIL line.
+# Run it from msys2 UCRT64 on Windows (bash -lic, so emcc and node are on PATH for the wasm leg), or any shell
+# elsewhere. A leg with no `emcc` or `node` is skipped, and says so. KAMA_BROWSER_LEGS=0 leaves the browser legs out,
+# saying so, and =1 fails one it would skip, as CI's runners differ (kyoten's web-and-native.md § Decided, 2026-12-26:
+# Linux's for this package). Every failure is a FAIL line.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,12 +41,18 @@ step() { echo; echo "== $*"; }
 # Every failure the gate meets is a FAIL line, which CI annotates as it is printed (.github/annotate.awk): kama's own
 # errors and a build's log print none. `must` runs a command the gate holds to pass and names it when it does not;
 # `quiet` drops a command's output but not must's FAIL line; `buildFailed` shows a failed build's last lines, then
-# names it. From kyoten's tools/test.sh.
+# names it; `logged` runs a program whose output the gate reads after, printing it as it comes and keeping it in a log.
+# From kyoten's tools/test.sh.
 must() {
     local what="$1"; shift
     "$@" && return 0
     echo "FAIL $what: exit $?"
     failed=1
+}
+logged() {
+    local what="$1" log="$2" status=0; shift 2
+    "$@" 2>&1 | tee "$log" || status="${PIPESTATUS[0]}"
+    if [ "$status" != 0 ]; then echo "FAIL $what: exit $status"; failed=1; fi
 }
 quiet() { "$@" > /dev/null; }
 buildFailed() {
@@ -55,6 +65,88 @@ gateCase() {
     local name="$1" want="$2" got="$3"
     if [ "$got" = "$want" ]; then echo "ok   gate: $name"
     else echo "FAIL gate: $name: said '$got', where '$want'"; failed=1; fi
+}
+# `fetchCases <fetch-browsers.sh>`: the pinned Firefox never updates itself (KYR-13; kama-graphics bd42661). The script
+# writes Firefox's enterprise policy DisableAppUpdate beside a pinned Firefox, fetched or already there, and refuses a
+# Firefox there that is no longer the pinned version, read from its own application.ini, as this Windows machine's had
+# updated itself (2026-12-09), naming the folder to remove. Held on crafted folders holding the pinned versions in each
+# platform's layout (KAMA_BROWSERS_PLATFORM), so nothing is fetched; each browser's program is an empty file, which
+# tools/browsers.mjs then names.
+fetchCases() {
+    local script="$1" root="$ROOT/tests/out/fetch-browsers" chrome firefox policy n=0
+    chrome="$(sed -n 's/^CHROME=//p' "$script")"
+    firefox="$(sed -n 's/^FIREFOX=//p' "$script")"
+    policy='{ "policies": { "DisableAppUpdate": true } }'
+    rm -rf "$root"
+    # A crafted folder, its Firefox of the version given (the pin's unless one is named), each application.ini as Firefox
+    # writes it, the Windows one with CRLF line endings, so its layout's case holds the version read without its CR.
+    craft() {
+        local d="$1" version="${2:-$firefox}" c="$1/chrome-$chrome" f="$1/firefox-$firefox"
+        mkdir -p "$c/chrome-linux64" "$c/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS" "$c/chrome-win64" \
+                 "$f/firefox" "$f/Firefox.app/Contents/Resources" "$f/Firefox.app/Contents/MacOS" "$f/core"
+        : > "$c/chrome-linux64/chrome"; : > "$c/chrome-win64/chrome.exe"
+        : > "$c/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+        : > "$f/firefox/firefox"; : > "$f/Firefox.app/Contents/MacOS/firefox"; : > "$f/core/firefox.exe"
+        printf '[App]\nVendor=Mozilla\nName=Firefox\nVersion=%s\n' "$version" > "$f/firefox/application.ini"
+        printf '[App]\nVendor=Mozilla\nName=Firefox\nVersion=%s\n' "$version" > "$f/Firefox.app/Contents/Resources/application.ini"
+        printf '[App]\r\nVendor=Mozilla\r\nName=Firefox\r\nVersion=%s\r\n' "$version" > "$f/core/application.ini"
+    }
+    # What a run on folder <d> as platform <p> says of itself, its exit status, then the policy beside the Firefox in the
+    # layout <app>, or "no policy": the folder written as <dir>.
+    fetched() {
+        local d="$1" p="$2" app="$3" said status=0
+        said="$(unset KAMA_BROWSER KAMA_BROWSER_LEGS; KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS="$d" KAMA_BROWSERS_PLATFORM="$p" \
+                "$script" 2>&1)" || status=$?
+        grep '^fetch-browsers: ' <<< "$said" | tr -d '\r' | sed "s|$d|<dir>|g" || true
+        echo "exit $status"
+        cat "$d/firefox-$firefox/$app/distribution/policies.json" 2>/dev/null || echo "no policy"
+    }
+    local p app
+    for p in Linux:firefox Darwin:Firefox.app/Contents/Resources MINGW64_NT-10.0:core; do
+        app="${p#*:}"
+        n=$((n + 1)); craft "$root/$n"
+        gateCase "fetch-browsers writes Firefox's policy against updating itself beside a pinned Firefox, ${p%%:*}'s layout" \
+            "fetch-browsers: Firefox $firefox never updates itself (<dir>/firefox-$firefox/$app/distribution/policies.json)"$'\n'"exit 0"$'\n'"$policy" \
+            "$(fetched "$root/$n" "${p%%:*}" "$app")"
+    done
+    gateCase "fetch-browsers writes nothing beside a Firefox whose policy is there" "exit 0"$'\n'"$policy" \
+        "$(fetched "$root/1" Linux firefox)"
+    printf '{ "policies": {} }\n' > "$root/1/firefox-$firefox/firefox/distribution/policies.json"
+    gateCase "fetch-browsers writes the policy again over one that says otherwise" \
+        "fetch-browsers: Firefox $firefox never updates itself (<dir>/firefox-$firefox/firefox/distribution/policies.json)"$'\n'"exit 0"$'\n'"$policy" \
+        "$(fetched "$root/1" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n" 161.0.1
+    gateCase "fetch-browsers refuses a Firefox that updated itself, naming its version and the folder to remove, writing no policy" \
+        "fetch-browsers: the Firefox in <dir>/firefox-$firefox is 161.0.1, not the pinned $firefox: it updated itself: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n"; rm "$root/$n/firefox-$firefox/firefox/application.ini"
+    gateCase "fetch-browsers refuses a Firefox with no application.ini, naming the folder to remove" \
+        "fetch-browsers: Firefox $firefox has no <dir>/firefox-$firefox/firefox/application.ini to say its version: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+    n=$((n + 1)); craft "$root/$n"; : > "$root/$n/firefox-$firefox/firefox/distribution"
+    gateCase "fetch-browsers refuses a Firefox whose policy it cannot write, naming the folder to remove" \
+        "fetch-browsers: could not write <dir>/firefox-$firefox/firefox/distribution/policies.json, which keeps Firefox $firefox from updating itself: remove <dir>/firefox-$firefox and run this again"$'\n'"exit 1"$'\n'"no policy" \
+        "$(fetched "$root/$n" Linux firefox)"
+}
+# Whether a log holds a line, as written or ending in a carriage return (Windows' programs print one), read from the file
+# itself: through a pipe, `grep -q` stops at its first match and the writer is cut off, which pipefail reads as a failure
+# where the log outgrows the pipe (macOS's runner; kyoten's KYR-13).
+hasLine() { grep -qxF -e "$2" -e "$2"$'\r' "$1"; }
+wasm=0
+if command -v emcc >/dev/null 2>&1 && command -v node >/dev/null 2>&1; then wasm=1; fi
+# A browser run, bounded where `timeout` exists: `kama run` has no time limit, and a browser that never asks for the page
+# waits for ever (kyoten's KY-53).
+bounded() { if command -v timeout >/dev/null 2>&1; then timeout 300 "$@"; else "$@"; fi; }
+# The first line of a page's run is what its program was built as, so a leg that lost its `--release` fails here rather
+# than passing as the leg it names.
+builtAs() {
+    local log="$1" mode="$2" leg="$3"
+    if hasLine "$log" "build: $mode"; then
+        echo "ok   $leg ran a $mode build"
+    else
+        echo "FAIL $leg: its program never said \"build: $mode\", so the leg ran another build"
+        failed=1
+    fi
 }
 # A run's last line is its count; a run that ends without one ended early, whatever its exit status.
 counted() {
@@ -134,6 +226,109 @@ if command -v node >/dev/null 2>&1; then
         "$(node tools/web-check.mjs "$crafted/native" "$crafted/node" > /dev/null || echo "exit $?")"
 fi
 
+printf 'build: release\r\n' > tests/out/crafted-cr.log
+gateCase "a line a Windows program ends in a carriage return is found" "ok   crafted ran a release build"$'\n'"failed=0" \
+    "$(failed=0; builtAs tests/out/crafted-cr.log release crafted; echo "failed=$failed")"
+gateCase "a page's run of another build fails" \
+    "FAIL crafted: its program never said \"build: debug\", so the leg ran another build"$'\n'"failed=1" \
+    "$(failed=0; builtAs tests/out/crafted-cr.log debug crafted; echo "failed=$failed")"
+gateCase "a logged program that fails is named with its own exit status, after its output" \
+    "said"$'\n'"FAIL a crash: exit 134"$'\n'"said"$'\n'"failed=1" \
+    "$(failed=0; logged "a crash" tests/out/crafted-run.log sh -c 'echo said; exit 134'
+       cat tests/out/crafted-run.log; echo "failed=$failed")"
+
+# The browsers the legs name (tools/browsers.mjs), and the pinned ones' fetch (tools/fetch-browsers.sh), from @kama/gpu's
+# gate, since each package keeps its own.
+step "the browsers the legs name (tools/browsers.mjs)"
+if command -v node >/dev/null 2>&1; then
+    mkdir -p tests/out/browsers-none
+    gateCase "KAMA_BROWSERS_INSTALLED=0 names no browser as installed, so with none pinned it names none" "exit 3" \
+        "$(unset KAMA_BROWSER KAMA_BROWSER_LEGS
+           KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS=tests/out/browsers-none node tools/browsers.mjs run 2>/dev/null; echo "exit $?")"
+    # $KAMA_BROWSERS unset: under msys2 its $HOME is msys2's own, not the Windows profile node reads, and a fetch there was
+    # never found. $HOME is a crafted folder here, so the case holds whatever home the shell was started with.
+    samePath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
+    pinned="$(unset KAMA_BROWSERS; HOME="$ROOT/tests/out/home" node tools/browsers.mjs dir 2>/dev/null | tr -d '\r' || true)"
+    gateCase "tools/browsers.mjs names the folder it reads the pinned browsers from" "a folder" "${pinned:+a folder}"
+    gateCase "tools/fetch-browsers.sh fills the folder tools/browsers.mjs reads" "$(samePath "$pinned")" \
+        "$(samePath "$(unset KAMA_BROWSERS; HOME="$ROOT/tests/out/home" tools/fetch-browsers.sh --dir 2>&1)")"
+    fetchCases tools/fetch-browsers.sh
+    flagsOf() { node tools/browsers.mjs flags "$1" | tr '\r\n' '  ' | sed 's/ *$//'; }
+    gateCase "the pinned Chrome for Testing runs its network service unsandboxed" \
+        "--chromium-arg --disable-features=NetworkServiceSandbox" "$(flagsOf browsers/chrome-157.0.8103.50/chrome-linux64/chrome)"
+    gateCase "Firefox takes no flag" "" "$(flagsOf browsers/firefox-160.0/firefox/firefox)"
+    gateCase "an installed Chrome takes no flag, as a player's runs" "" "$(flagsOf /usr/bin/google-chrome)"
+else
+    echo "skip no node on PATH"
+fi
+
+# The browser legs, and what the gate says when they do not run: KAMA_BROWSER_LEGS=0 leaves them out, saying so, as CI's
+# Windows and macOS runners run; =1 fails a leg that would be skipped, as its Linux runner runs, which holds them; unset,
+# each machine runs the browsers it has. Held on a crafted folder with one pinned Firefox in it, and on an empty one.
+step "the browser legs switch (KAMA_BROWSER_LEGS, browserLegs), crafted"
+LEGS_LEFT_OUT="KAMA_BROWSER_LEGS=0, left out on this runner (kyoten's web-and-native.md § Decided, 2026-12-26)"
+# $browsers is what tools/browsers.mjs names, else empty, the gate saying why.
+browserLegs() {
+    local said status=0
+    browsers=""
+    if ! command -v node >/dev/null 2>&1; then
+        if [ "${KAMA_BROWSER_LEGS:-}" = 1 ]; then echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no node on PATH"; failed=1
+        else echo "skip the browser legs: no node on PATH"; fi
+        return 0
+    fi
+    said="$(node tools/browsers.mjs run 2> tests/out/browsers-run.err)" || status=$?
+    case "$status" in
+        0)  if [ "$wasm" = 1 ]; then browsers="$(tr -d '\r' <<< "$said")"
+            elif [ "${KAMA_BROWSER_LEGS:-}" = 1 ]; then
+                echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no emcc on PATH to build their pages"; failed=1
+            else echo "skip the browser legs: no emcc or node on PATH (run from an interactive UCRT64 shell, bash -lic)"; fi ;;
+        3)  echo "skip the browser legs: tools/browsers.mjs finds no browser (pin one under ~/browsers, or set KAMA_BROWSER)" ;;
+        4)  echo "skip the page's cases in a browser: $LEGS_LEFT_OUT" ;;
+        5)  echo "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and tools/browsers.mjs finds no browser"; failed=1 ;;
+        *)  echo "FAIL tools/browsers.mjs run: exit $status: $(head -n 1 tests/out/browsers-run.err | tr -d '\r')"; failed=1 ;;
+    esac
+}
+if command -v node >/dev/null 2>&1; then
+    ff=tests/out/browsers-fake/firefox-160.0
+    mkdir -p "$ff/core" "$ff/firefox" "$ff/Firefox.app/Contents/MacOS" tests/out/browsers-none
+    : > "$ff/core/firefox.exe"; : > "$ff/firefox/firefox"; : > "$ff/Firefox.app/Contents/MacOS/firefox"
+    # A case: its name, what the gate must say, then KAMA_BROWSER_LEGS (or "unset"), the pinned folder, $wasm, and the
+    # browser KAMA_BROWSER names, if any.
+    legsCase() {
+        local name="$1" want="$2" legs="$3" pinned="$4" haswasm="$5" named="${6:-}"
+        gateCase "$name" "$want" "$(failed=0; wasm="$haswasm"
+            if [ -n "$named" ]; then export KAMA_BROWSER="$named"; else unset KAMA_BROWSER; fi
+            export KAMA_BROWSERS_INSTALLED=0 KAMA_BROWSERS="$pinned"
+            if [ "$legs" = unset ]; then unset KAMA_BROWSER_LEGS; else export KAMA_BROWSER_LEGS="$legs"; fi
+            browserLegs > tests/out/legs-said.txt
+            cat tests/out/legs-said.txt; echo "failed=$failed named=$(grep -c . <<< "$browsers" || true)")"
+    }
+    fake=tests/out/browsers-fake none=tests/out/browsers-none
+    leftOut="skip the page's cases in a browser: $LEGS_LEFT_OUT"$'\n'"failed=0 named=0"
+    legsCase "unset, a pinned browser is named" "failed=0 named=1" unset "$fake" 1
+    legsCase "unset, none pinned: the legs are skipped, saying so" \
+        "skip the browser legs: tools/browsers.mjs finds no browser (pin one under ~/browsers, or set KAMA_BROWSER)"$'\n'"failed=0 named=0" \
+        unset "$none" 1
+    legsCase "0 leaves every browser leg out though one is pinned, saying so" "$leftOut" 0 "$fake" 1
+    legsCase "0 leaves them out with no emcc too, saying why" "$leftOut" 0 "$fake" 0
+    legsCase "0 leaves out a browser KAMA_BROWSER names" "$leftOut" 0 "$none" 1 "$ff/core/firefox.exe"
+    legsCase "unset, KAMA_BROWSER alone is named" "failed=0 named=1" unset "$none" 1 "$ff/core/firefox.exe"
+    legsCase "1 with a pinned browser names it" "failed=0 named=1" 1 "$fake" 1
+    legsCase "1 with none pinned fails" \
+        "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and tools/browsers.mjs finds no browser"$'\n'"failed=1 named=0" 1 "$none" 1
+    legsCase "1 with no emcc fails, a skipped leg" \
+        "FAIL the browser legs: KAMA_BROWSER_LEGS=1, and there is no emcc on PATH to build their pages"$'\n'"failed=1 named=0" \
+        1 "$fake" 0
+    legsCase "unset with no emcc skips, saying so" \
+        "skip the browser legs: no emcc or node on PATH (run from an interactive UCRT64 shell, bash -lic)"$'\n'"failed=0 named=0" \
+        unset "$fake" 0
+    legsCase "another value is refused, never read as unset" \
+        "FAIL tools/browsers.mjs run: exit 2: browsers: KAMA_BROWSER_LEGS is '2', where 0, 1 or unset"$'\n'"failed=1 named=0" \
+        2 "$fake" 1
+else
+    echo "skip no node on PATH"
+fi
+
 step "the roadmap"
 must "tools/check-roadmap.sh" sh tools/check-roadmap.sh
 
@@ -193,6 +388,10 @@ for mode in debug release; do
             echo "FAIL the wasm leg, release: its JS still names UTF8ToString, so Closure never ran over it"
             failed=1
         fi
+        if [ "$mode" = release ]; then
+            must "the release build keeps js/imageseam.js's names" \
+                node tools/closure-names.mjs js/imageseam.js tests/out/wasm-release/imagetests.js
+        fi
     else
         echo "skip the wasm leg, $mode: no emcc or node on PATH"
     fi
@@ -213,6 +412,25 @@ if [ -f tests/out/wasm-debug/imagetests.js ] && [ -f "tests/out/native-debug/ima
 else
     echo "skip the web's check beside the native decoder: a debug leg did not build or was skipped"
 fi
+
+# The page's cases: a JPEG decoded by its browser. Each browser runs a debug build, then a release build, each held to the
+# build its program says it is and to its count.
+step "the page's cases, in every headless browser present"
+browserLegs
+[ -z "$browsers" ] || while IFS= read -r browser; do
+    name="$(node tools/browsers.mjs kind "$browser" | tr -d '\r')"
+    flags=()
+    while IFS= read -r f; do [ -n "$f" ] && flags+=("$f"); done < <(node tools/browsers.mjs flags "$browser" | tr -d '\r')
+    for mode in debug release; do
+        flag=; [ "$mode" = release ] && flag=--release
+        log="tests/out/page-$name-$mode.log"
+        echo "-- $browser, $mode"
+        logged "the page's cases, $name, $mode" "$log" bounded env KAMA_BROWSER="$browser" "$KAMA" run tests/kama.json $flag \
+            --target WASM --headless ${flags[@]+"${flags[@]}"} -- --page < /dev/null
+        builtAs "$log" "$mode" "the page's cases, $name, $mode"
+        counted "$log" "the page's cases, $name, $mode"
+    done
+done <<< "$browsers"
 
 # The encoder's promise: the same bytes on every leg. A leg that printed no encoded line fails, so none passes by
 # printing nothing.

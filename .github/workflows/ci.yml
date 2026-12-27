@@ -1,9 +1,12 @@
 name: ci
 
-# @kama/image's gate, tools/test.sh, on GitHub's hosted runners, Linux, Windows and macOS, on main's newest commit. Each leg
-# builds the kama .kama-version pins, and no other (kyoten's web-and-native.md § Decided, 2026-12-08, the owner: "We
+# @kama/image's gate, tools/test.sh, on GitHub's hosted runners, Linux, Windows and macOS, on main's newest commit. Each
+# leg builds the kama .kama-version pins, and no other (kyoten's web-and-native.md § Decided, 2026-12-08, the owner: "We
 # should only test against the bumped kama version for each project"), kept in the Actions cache by its commit, so a
-# runner builds it once a bump; then emsdk and node for the wasm legs, and the gate as it stands. Each FAIL line is an
+# runner builds it once a bump; then emsdk and node for the wasm legs, and the gate as it stands. The browser legs, a
+# JPEG decoded on a page, run on Linux's runner alone, in the pinned Firefox and Chrome for Testing: they need no GPU,
+# and Linux's is this gate's quickest (kyoten's web-and-native.md § Decided, 2026-12-26). Windows' and macOS's leave
+# them out by name, each skip printed, and Linux's fails if it skips one (KAMA_BROWSER_LEGS). Each FAIL line is an
 # annotation, readable without signing in, carrying the output printed after it (.github/annotate.awk, kyoten's).
 
 # A newer push cancels the run before it, as kama's and kyoten's CI do: the latest run is what matters (the owner,
@@ -31,15 +34,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-26.04, name: linux-x64, shell: bash }
-          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}' }
-          - { os: macos-26, name: macos-arm64, shell: bash }
+          - { os: ubuntu-26.04, name: linux-x64, shell: bash, legs: '1' }
+          - { os: windows-2025, name: windows-x64, shell: 'msys2 {0}', legs: '0' }
+          - { os: macos-26, name: macos-arm64, shell: bash, legs: '0' }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     defaults:
       run:
         shell: ${{ matrix.shell }}
         working-directory: kama-image
+    env:
+      KAMA_BROWSERS_INSTALLED: '0'      # the pinned browsers alone, not the runner image's own (tools/browsers.mjs)
+      KAMA_BROWSER_LEGS: ${{ matrix.legs }}   # the browser legs on Linux's runner alone (tools/browsers.mjs)
     steps:
       # The whole history: tools/check-roadmap.sh reads ROADMAP.md's, so no row id is ever issued twice.
       - uses: actions/checkout@v7
@@ -69,13 +75,16 @@ jobs:
           install: >-
             make bison flex diffutils git curl mingw-w64-ucrt-x86_64-clang
 
-      # apt only when the image lacks a tool, as kama's CI does (Ubuntu's archive once failed from the runners for hours).
+      # apt only when the image lacks a tool, as kama's CI does (Ubuntu's archive once failed from the runners for hours);
+      # and, for the browser legs, unprivileged user namespaces, which an unzipped Chrome for Testing's sandbox needs and
+      # Ubuntu's AppArmor refuses.
       - name: Tools (Linux)
         if: runner.os == 'Linux'
         run: |
           miss=
-          for t in flex bison make clang clang++; do command -v "$t" >/dev/null || miss=1; done
-          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang; }
+          for t in flex bison make clang clang++ unzip xz; do command -v "$t" >/dev/null || miss=1; done
+          [ -z "$miss" ] || { sudo apt-get update && sudo apt-get install -y flex bison make clang unzip xz-utils; }
+          if [ "$KAMA_BROWSER_LEGS" != 0 ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
 
       # Homebrew's bison and flex, which kama's build alone wants: none on a cache hit.
       - name: Tools (macOS)
@@ -132,6 +141,14 @@ jobs:
         with: { version: 7.0.4 }
       - uses: actions/setup-node@v7
         with: { node-version: '24' }
+
+      # Where the browser legs run alone (KAMA_BROWSER_LEGS): elsewhere the gate leaves them out, saying so.
+      - name: The pinned browsers
+        if: matrix.legs == '1'
+        run: |
+          exec > >(tee -a ../setup.log) 2>&1
+          echo "KAMA_BROWSERS=$RUNNER_TEMP/browsers" >> "$GITHUB_ENV"
+          KAMA_BROWSERS="$RUNNER_TEMP/browsers" tools/fetch-browsers.sh
 
       # Each FAIL line is also an annotation as it is printed, carrying the run's own output after it (GitHub keeps ten
       # a step). A wasm leg with no emcc or node is skipped where a machine lacks them; here it would test nothing.

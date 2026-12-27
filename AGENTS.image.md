@@ -62,7 +62,11 @@ file needs, worked out by hand, decoded within and refused a byte under. The cou
 native host needs; no leg here is one, so that is unproved by a run. Step 7e holds every single-bit flip of every JPEG
 fixture to libjpeg-turbo's answer in the gate's sweep, which completes step 7. Step 8, the request, was built with step
 2: every fixture is asked through it on every leg, natively answered at its first poll and `Taken` at its second, and
-on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, is left.
+on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, was decided and built on 2026-12-26 (§
+Decided, 9): the file checked by the native decoder's own reading of its markers (`src/jpeg/detail/markers.kama`,
+`check.kama`), then decoded by the browser through `js/imageseam.js`, which knows no format, so WebP's and AVIF's decode
+on the web can use it. What it was measured on is RESEARCH § 7. Safari is not run yet: it has no headless mode, and
+decodes with Apple's own library, so its pixels may differ by a little.
 
 ## Decided
 
@@ -583,13 +587,21 @@ on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, is
 ## Build
 
     kama check kama.json
-    tools/test.sh          # the gate: natively and on wasm under node, each debug and release, and the sweep
+    tools/test.sh          # the gate: natively and on wasm under node, each debug and release, the sweep, and the
+                           # page's cases in every browser present, debug and release
 
 **Every leg runs a debug build and a release build** (kyoten's rendering.md § Decided, 2026-11-17, the owner's "(A) Debug
 + release"): a wasm release runs Closure over its JS since kama 0.9.966 (KR-289), and a program ships that build. The
 wasm leg's release build is held to Closure (its JS names no `UTF8ToString`), and its encoded bytes to every other
 leg's. Added in kyoten's thirty-second session: 1,401 cases on it, as on every leg; 2 of 2 mutations caught (the leg
 built in debug, and Closure turned off in the tests' manifest).
+
+**The browser legs decode JPEG on a page,** which node cannot: `imagetests --page`, its cases in
+`tests/src/page_web.kama`, headless in each browser `tools/browsers.mjs` names, the pinned Chrome for Testing and Firefox
+(`tools/fetch-browsers.sh`, `~/browsers`) and the ones installed. `KAMA_BROWSER` names one alone,
+`KAMA_BROWSERS_INSTALLED=0` leaves the installed ones out, and `KAMA_BROWSER_LEGS=0` leaves every one out, the gate saying
+so. With `KAMA_BROWSER_LEGS=1` a leg left out fails the gate. They need no GPU and no display. On CI they run on Linux's
+runner alone (kyoten's web-and-native.md § Decided, 2026-12-26).
 
 On Windows, drive kama from msys2 UCRT64 (kama's `docs/platforms/windows.md`). Where `kama` is not on the `PATH`, use
 kyoten's pin, `../kyoten/tools/kama`.
