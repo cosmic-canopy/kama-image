@@ -537,8 +537,23 @@ on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, is
      - **Bytes after a restart marker past a scan's last MCU are refused as junk between two segments is,** at their
        first. libjpeg-turbo warns of them alone (`JWRN_EXTRANEOUS_DATA`) and reads on; stb_image refuses them. A scan that holds more restart intervals than its frame has them, and so does a
        table whose marker was damaged into a restart marker, where reading on loses the table with no other warning. A
-       restart marker alone there is passed over. **The owner has not been asked:** 7b's answer names the marker that
-       ends a scan, which a restart marker does not.
+       restart marker alone there is passed over. The owner decided on it as step 9 started (below).
+   - **Decided on 2026-12-26, as step 9, the web's decode, started** (the record, with the browsers and the peers read at
+     source, is kyoten's rendering.md § Decided, 2026-12-26, the entry on a JPEG on the web):
+     - **The pixels come back through a `VideoFrame` alone** (the owner: "VideoFrame only (Recommended)"):
+       `createImageBitmap`, `new VideoFrame(bitmap)`, `copyTo`. A 2D canvas' `getImageData` is altered against
+       fingerprinting in Brave, and in Firefox's and Safari's private windows. Where a page has no `VideoFrame`, the
+       request is `Unsupported`.
+     - **kama checks the file before the browser is asked** (the owner: "kama checks first (Recommended)"): its markers,
+       tables and scan headers, by the native decoder's own code, to its end marker. A cut or malformed file is refused
+       as natively, at the same byte; a bad code inside a scan's data is the browser's. With `partial` the browser is
+       given the file with its end marker added, and `isPartial()` is true wherever the end was missing.
+     - **Bytes after a restart marker past a scan's last MCU are read past in a file of one scan, and refused in a file of
+       several** (the owner: "Read past if one scan (Recommended)"), where they may be a table whose marker was damaged.
+     - **The browser legs run on Linux's runner** (the owner: "Linux for this package (Recommended)"), as they need no
+       WebGPU (kyoten's web-and-native.md § Decided, 2026-12-08, question 14's exception).
+     - **Settled with them:** the browser is given the file without its Exif, its ICC profile or any other segment its
+       decode does not read, since no option keeps every browser from applying an orientation.
 
 ## Where the truth is
 
