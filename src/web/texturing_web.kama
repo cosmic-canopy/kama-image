@@ -1,0 +1,55 @@
+file @compileFor(ARCH_WASM32);
+// A texture a worker of the page's is transcoding (js/ktx2seam.js), as a request holds it (src/texturerequest.kama): its
+// file and its plan handed over, then polled until its bytes are here. Natively a request holds none, or one its workers
+// answer (texturing_native.kama).
+
+import {
+    std::collections::ConstView, std::collections::FixedArray,
+    image::TextureData, image::ImageError, image::ktx2::detail::Plan, image::ktx2::detail::transcode,
+};
+export { Texturing };
+
+extern "ktx2seam.h";
+extern fn int32 ktx2seam_web_new(UnsafeConstPtr<uint8> file, int32 size, UnsafeConstPtr<int64> plan, int32 steps, int32 bytes);
+extern fn int32 ktx2seam_web_state(int32 id);
+extern fn int32 ktx2seam_web_code(int32 id);
+extern fn void ktx2seam_web_take(int32 id, UnsafePtr<uint8> into, int32 bytes);
+extern fn int32 ktx2seam_web_turn();
+extern fn void ktx2seam_web_file(int32 id, UnsafePtr<uint8> into, int32 size);
+extern fn void ktx2seam_web_drop(int32 id);
+
+type resource Texturing {
+    int32 id;
+    isize size;
+    Plan plan;
+
+    public unsafe ctor of(ConstView<uint8> file, Plan plan) {
+        int32 number = 0;
+        borrow plan.steps() as steps {
+            number = ktx2seam_web_new(file: file.dataPtr(), size: cast<int32>(file.length()), plan: steps.dataPtr(),
+                                      steps: cast<int32>(steps.length()), bytes: cast<int32>(plan.bytes()));
+        }
+        this.id = number;
+        this.size = file.length();
+        this.plan = give plan;
+    }
+    unsafe ~Texturing() { ktx2seam_web_drop(id: this.id); }
+
+    // None while a worker has it, or is to. Where the page can make no worker the file is this thread's to transcode, at a
+    // poll and one file each turn of the event loop, so a page waiting on many still draws between them.
+    public unsafe const fn Optional<Result<TextureData, ImageError>> answer() {
+        int32 state = ktx2seam_web_state(id: this.id);
+        if (state == 1) {
+            FixedArray<uint8> texture = FixedArray.make(size: this.plan.bytes());
+            ktx2seam_web_take(id: this.id, into: texture.dataPtrMut(), bytes: cast<int32>(this.plan.bytes()));
+            return Optional::Some(value: this.plan.made(code: 0, texture: give texture));
+        }
+        if (state == 2) { return Optional::Some(value: this.plan.made(code: ktx2seam_web_code(id: this.id), texture: FixedArray.make(size: 0))); }
+        if (state == 3 && ktx2seam_web_turn() == 1) {
+            FixedArray<uint8> file = FixedArray.make(size: this.size);
+            ktx2seam_web_file(id: this.id, into: file.dataPtrMut(), size: cast<int32>(this.size));
+            return Optional::Some(value: transcode(bytes: file.view(), plan: this.plan));
+        }
+        return Optional::None;
+    }
+}

@@ -7,9 +7,10 @@ import {
     std::concurrent::Isolate, std::concurrent::Channel, std::concurrent::Sender, std::concurrent::Receiver, std::concurrent::Undelivered,
     std::time::sleep, std::time::Duration,
     image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::jpeg::request, image::jpeg::requestOn,
-    Run, answerOf, fixture,
+    image::TextureFormat, image::TextureRequest, image::ktx2::decode, image::ktx2::requestOn as textureRequestOn,
+    Run, answerOf, fixture, TextureTable, fillExpectedTextures, textureName, textureOf, texturePoll, optionsFor,
 };
-export { threadCases };
+export { threadCases, textureThreadCases };
 
 fn void work(Receiver<Owned<Job>> jobs) {
     while (true) {
@@ -53,5 +54,28 @@ fn void threadCases(ref Run run) {
         string want = answerOf(r: ref here);
         string name = copy files[i];
         if (got == want) { run.pass(); } else { run.fail(name: "workers: ${name} on four threads", why: "${got}, where ${want}"); }
+    }
+}
+
+// Every texture fixture in every format it can become, asked of four isolates at once, before any transcode on this thread,
+// so the transcoder's tables are filled by whichever of them is first (csrc/basisseam.cpp's `ready`).
+fn void textureThreadCases(ref Run run) {
+    TextureTable t = TextureTable.make();
+    fillExpectedTextures(t: ref t);
+    Shared<Four> four = new Four.start();
+    DynamicArray<TextureRequest> asks = DynamicArray.empty();
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string file = t.nameAt(at: i);
+        DynamicArray<uint8> bytes = fixture(name: "ktx2/textures/${file}");
+        asks.add(item: textureRequestOn(bytes: bytes.view(), options: optionsFor(format: t.rowAt(at: i).format), workers: copy four));
+    }
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string got = texturePoll(r: ref asks[i]);
+        for (int32 waited = 0; got == "pending" && waited < 20000; waited = waited + 1) { sleep(d: Duration.fromMillis(ms: 1)); got = texturePoll(r: ref asks[i]); }
+        string file = t.nameAt(at: i);
+        DynamicArray<uint8> bytes = fixture(name: "ktx2/textures/${file}");
+        string want = textureOf(r: decode(bytes: bytes.view(), options: optionsFor(format: t.rowAt(at: i).format)));
+        string f = textureName(f: t.rowAt(at: i).format);
+        if (got == want) { run.pass(); } else { run.fail(name: "ktx2 texture: ${file} as ${f} on four threads", why: "${got}, where ${want}"); }
     }
 }

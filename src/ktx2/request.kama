@@ -1,0 +1,23 @@
+// image::ktx2's decode through a request (AGENTS.image.md § Decided, 5, 10 and 12): `decode`'s answer, off the page's
+// thread on the web and, with `requestOn`, off the asking thread natively.
+//
+//   TextureRequest r = request(bytes: file.view(), options: options);
+//   TextureRequest r = requestOn(bytes: file.view(), options: options, workers: copy threads);
+//
+// On the web both are a Web Worker of this package's own, of at most two it makes as files are asked for and ends once it
+// has had none for a second. Where a page may make none, a poll transcodes, one file each turn of the page's event loop.
+
+import {
+    std::collections::ConstView, std::memory::Shared,
+    image::TextureOptions, image::TextureRequest, image::Workers, ask, askOn,
+};
+
+export { request, requestOn };
+
+// The KTX2 in `bytes`, transcoded with `options`: natively as it is asked for, on the web by a worker.
+fn TextureRequest request(ConstView<uint8> bytes, const ref TextureOptions options) { return ask(bytes: bytes, options: options); }
+
+// The same, natively by `workers` from a copy of the file. On the web `workers` are handed nothing.
+fn TextureRequest requestOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+    return askOn(bytes: bytes, options: options, workers: give workers);
+}

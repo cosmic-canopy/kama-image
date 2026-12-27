@@ -4,7 +4,7 @@ file @compileFor(!ARCH_WASM32);
 
 import {
     std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned, std::memory::Shared,
-    image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::web::Decoding, image::web::Answering,
+    image::Image, image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::web::Decoding, image::web::Answering,
     image::jpeg::detail::decode as decodeJpeg,
 };
 export { ask, askOn };
@@ -17,8 +17,8 @@ fn DecodeRequest ask(ConstView<uint8> bytes, const ref DecodeOptions options) {
 type resource JpegJob implements Job, Sendable {
     DynamicArray<uint8> file;
     DecodeOptions options;
-    Answering to;
-    public ctor of(DynamicArray<uint8> file, DecodeOptions options, Answering to) { this.file = give file; this.options = options; this.to = give to; }
+    Answering<Image> to;
+    public ctor of(DynamicArray<uint8> file, DecodeOptions options, Answering<Image> to) { this.file = give file; this.options = options; this.to = give to; }
     public fn void run() {
         if (this.to.wanted()) { this.to.answer(result: decodeJpeg(bytes: this.file.view(), options: this.options)); }
     }

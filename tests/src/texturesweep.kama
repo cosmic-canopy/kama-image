@@ -1,0 +1,50 @@
+// The gate's sweep of KTX2's decode (IMG-5): every single-bit flip and every cut of every texture fixture, decoded into
+// every format its row names, the crafted one and the one under zlib among them, by tools/test.sh in parts as sweep.kama's
+// are. A decode answers a texture or a refusal and never ends the program, so a run that reaches its last line found no
+// trap; and a cut file is always refused. Part K takes every Nth byte's flips and every Nth cut.
+
+import {
+    core::println, std::fs::readFile, std::collections::DynamicArray, std::time::monotonicNow, std::time::Instant,
+    image::TextureData, image::ImageError, image::TextureFormat, image::ktx2::decode,
+    Run, TextureTable, fillExpectedTextures, fixture, textureName, optionsFor,
+};
+export { textureSweep };
+
+fn void textureSweep(ref Run run, isize part, isize parts) {
+    TextureTable t = TextureTable.make();
+    fillExpectedTextures(t: ref t);
+    DynamicArray<string> names = DynamicArray.empty();
+    DynamicArray<TextureFormat> formats = DynamicArray.empty();
+    for (isize i = 0; i < t.count(); i = i + 1) { names.add(item: t.nameAt(at: i)); formats.add(item: t.rowAt(at: i).format); }
+    names.add(item: "etc1s-one-long-code.ktx2"); formats.add(item: TextureFormat::Etc2Rgb8Unorm);
+    names.add(item: "uastc-rgba-zlib-16x16.ktx2"); formats.add(item: TextureFormat::Astc4x4Unorm);
+    Instant t0 = monotonicNow();
+    int64 all = 0;
+    int64 made = 0;
+    int64 refused = 0;
+    for (isize i = 0; i < names.length(); i = i + 1) {
+        string name = copy names[i];
+        DynamicArray<uint8> file = fixture(name: "ktx2/textures/${name}");
+        isize n = file.length();
+        if (n == 0) { run.fail(name: "the sweep of ${name}", why: "it cannot be read"); continue; }
+        isize cuts = 0;
+        for (isize at = part; at < n; at = at + parts) {
+            for (uint8 bit = 0; bit < 8; bit = bit + 1) {
+                file[at] = file[at] ^ (1ui8 << bit);
+                Result<TextureData, ImageError> r = decode(bytes: file.view(), options: optionsFor(format: formats[i]));
+                file[at] = file[at] ^ (1ui8 << bit);
+                made = made + 1;
+                if (r.isErr()) { refused = refused + 1; }
+            }
+            Result<TextureData, ImageError> r = decode(bytes: file.slice(from: 0, count: at), options: optionsFor(format: formats[i]));
+            made = made + 1;
+            if (r.isErr()) { refused = refused + 1; } else { cuts = cuts + 1; }
+        }
+        all = all + 9 * cast<int64>(n);
+        string f = textureName(f: formats[i]);
+        if (cuts == 0) { run.pass(); } else { run.fail(name: "the sweep of ${name} as ${f}", why: "${cuts} cut files read"); }
+    }
+    isize files = names.length();
+    int64 ms = t0.elapsed().asMillis();
+    println(s: "image sweep: KTX2, ${files} files, ${made} decodes of ${all}, ${refused} refused, in ${ms} ms");
+}

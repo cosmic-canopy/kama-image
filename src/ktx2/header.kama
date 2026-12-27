@@ -22,6 +22,7 @@ import {
     std::collections::ConstView,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
     image::ImageFormat, image::ImageInfo,
+    image::ktx2::detail::fault, image::ktx2::detail::le16, image::ktx2::detail::le32, image::ktx2::detail::le64,
 };
 
 export { Ktx2Header, Ktx2Supercompression, readHeader };
@@ -113,14 +114,6 @@ type value Ktx2Header {
                               channels: this.channelCount, bitDepth: this.bits, hasAlpha: this.alpha,
                               colorSpace: this.colorSpace(), squarePixels: true, frames: this.anim ? this.layerCount : 1);
     }
-}
-
-fn ImageError fault(ImageErrorKind kind, int64 at) { return ImageError.make(kind: kind, at: at, chunk: 0); }
-
-fn int64 le16(ConstView<uint8> b, isize at) { return cast<int64>(b[at]) | (cast<int64>(b[at + 1]) << 8); }
-fn int64 le32(ConstView<uint8> b, isize at) { return le16(b: b, at: at) | (le16(b: b, at: at + 2) << 16); }
-fn uint64 le64(ConstView<uint8> b, isize at) {
-    return cast<uint64>(le32(b: b, at: at)) | (cast<uint64>(le32(b: b, at: at + 4)) << 32);
 }
 
 fn bool within(int64 v, int64 lo, int64 hi) { return v >= lo && v <= hi; }

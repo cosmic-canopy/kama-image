@@ -7,7 +7,7 @@
   "entry": "src/main.kama",
   "embedFiles": ["fixtures@/fixtures"],
   "cincludes": ["csrc"],
-  "jsLibraries": ["js/imagetests.js"],
+  "jsLibraries": ["js/imagetests.js", "js/texturetests.js"],
   "emSettings": { "ALLOW_MEMORY_GROWTH": 1 },
   "debug": { "optimize": ["image", "std"] },
   "modules": {

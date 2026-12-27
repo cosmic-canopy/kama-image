@@ -1,0 +1,74 @@
+file @compileFor(!ARCH_WASM32);
+// What a job makes, natively (SPEC.md § Decode jobs): the request's half and the job's, one answer between them behind a
+// lock. The job answers it once, or says it never will as it is dropped; the request takes the answer, or says it is not
+// wanted as it is dropped, so a job not yet begun decodes nothing. One shape for whatever is made: an `Image`
+// (decoding_native.kama) or a `TextureData` (texturing_native.kama).
+
+import {
+    std::concurrent::Locked, std::memory::Shared, std::memory::replace,
+    image::ImageError, image::ImageErrorKind, image::Workers,
+};
+export { Waiting, Answering };
+
+// What the two halves share.
+type resource Answer<T: Sendable> implements Sendable {
+    Optional<Result<T, ImageError>> result = Optional::None;
+    bool wanted = true;    // its request is still held
+    bool coming = true;    // its job is still held, by its workers or the thread running it
+
+    friend Waiting[result, wanted, coming];
+    friend Answering[result, wanted, coming];
+    friend Waiting::on[make];
+    ctor make() { }
+}
+
+// The request's half. It holds the workers its job was handed to until the answer is taken, so a program may let go of
+// them once it has asked.
+type resource Waiting<T: Sendable> {
+    Locked<Answer<T>> shared;
+    Shared<Workers> workers;
+
+    public ctor on(Shared<Workers> workers) {
+        this.shared = Locked.make(value: Answer.make());
+        this.workers = give workers;
+    }
+    // The other half, for the job.
+    public fn Answering<T> answering() { return Answering.of(shared: copy this.shared); }
+
+    // None while the job is to be run or running; a job dropped unrun is `NotRun`.
+    public fn Optional<Result<T, ImageError>> answer() {
+        Optional<Result<T, ImageError>> got = Optional::None;
+        bool coming = true;
+        borrow this.shared.lock().value() as a {
+            Optional<Result<T, ImageError>> none = Optional::None;
+            got = replace(place: ref a.result, with: give none);
+            coming = a.coming;
+        }
+        if (got.isNone() && !coming) {
+            got = Optional::Some(value: Result::Err(error: ImageError.make(kind: ImageErrorKind::NotRun, at: -1, chunk: 0)));
+        }
+        return give got;
+    }
+
+    ~Waiting() { borrow this.shared.lock().value() as a { a.wanted = false; } }
+}
+
+// The job's half, which goes to the thread that runs it.
+type resource Answering<T: Sendable> implements Sendable {
+    Locked<Answer<T>> shared;
+    friend Waiting::answering[of];
+    ctor of(Locked<Answer<T>> shared) { this.shared = give shared; }
+
+    // Whether its request is still held, so the decode is worth running.
+    public fn bool wanted() {
+        bool is = false;
+        borrow this.shared.lock().value() as a { is = a.wanted; }
+        return is;
+    }
+    public fn void answer(Result<T, ImageError> result) {
+        Optional<Result<T, ImageError>> some = Optional::Some(value: give result);
+        borrow this.shared.lock().value() as a { a.result = give some; }
+    }
+
+    ~Answering() { borrow this.shared.lock().value() as a { a.coming = false; } }
+}

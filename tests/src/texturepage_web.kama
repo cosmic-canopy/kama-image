@@ -1,0 +1,274 @@
+file @compileFor(ARCH_WASM32);
+// KTX2's requests on the web (IMG-5; AGENTS.image.md § Decided, 12): `imagetests --textures`, which the gate runs in each
+// pinned browser, and `imagetests --textures=node` under node, which has no Worker, so the page's thread transcodes. Each
+// fails where the other should have run. The cases go on from an app's ticks, as the page's do (page_web.kama), in turn:
+//
+//   every texture        each fixture in each format it can become, and files whose data is refused, all asked at once:
+//                        `decode`'s answer, by two workers and no more; and with none, one file a turn of the event loop
+//   dropped              requests let go of before they answer, after which nothing is held and the next is answered
+//   at rest              the workers ended once there has been nothing for a second, and one made again for the next file
+//   browsers unlike it   js/texturetests.js's: with no Worker, one whose worker finds no wasm, or never starts, each file
+//                        then the page's; one whose worker ends at a file, that file refused and another worker made for
+//                        the next; and one whose server gives the wasm no media type, whose worker starts all the same
+
+import {
+    core::println, std::memory::Owned, std::app::App, std::app::Lifecycle, std::app::Pace, std::app::run as runApp, std::app::quit,
+    std::time::Instant, std::time::monotonicNow, std::collections::DynamicArray,
+    image::TextureData, image::ImageError, image::TextureFormat, image::TextureOptions, image::TextureRequest, image::TextureStatus,
+    image::ktx2::request, image::ktx2::decode,
+    Run, TextureTable, fillExpectedTextures, fixture, textureName, textureOf, optionsFor,
+};
+export { texturePageCases };
+
+extern "texturetests.h";
+extern fn void texturetests_browser(int32 mode);
+extern fn int32 texturetests_count(int32 what);
+
+// One request on its way, and the answer it is to give: `decode`'s, on this thread, of the same file.
+type resource Flight {
+    TextureRequest asking;
+    string label;
+    string want;
+    int32 ticks = 0;
+    ctor of(TextureRequest asking, string label, string want) { this.asking = give asking; this.label = give label; this.want = give want; }
+    friend TexturePage[...];
+}
+
+// How many ticks a file may take: a browser that has not answered in as many never will.
+comptime int32 PATIENCE = 1800;
+
+// A poll as words: "pending", or its answer as `textureOf` has it.
+fn string polled(ref TextureRequest r) {
+    TextureStatus s = r.poll();
+    return match (give s) {
+        case Pending: "pending";
+        case Ready(texture: t): textureOf(r: Result::Ok(value: give t));
+        case Failed(error: e): textureOf(r: Result::Err(error: e));
+    };
+}
+
+type resource TexturePage implements App {
+    Run run;
+    DynamicArray<Flight> flights = DynamicArray.empty();
+    bool workers;           // whether this browser has them
+    int32 stage = 0;
+    bool asked = false;     // this stage's files
+    int32 burst = 0;        // the most answered in one tick
+    int32 answered = 0;
+    int32 before = 0;       // the workers made before this stage
+    Instant last;
+
+    ctor of(Run run, bool workers) { this.run = give run; this.workers = workers; this.last = monotonicNow(); }
+    friend texturePageCases[of];
+
+    fn void held(const ref string name, bool so, const ref string why) {
+        if (so) { this.run.pass(); } else { this.run.fail(name: "texture page: ${name}", why: why); }
+    }
+
+    // `file` asked for: Pending until a worker or this thread has it, unless its plan refuses it, which is at once.
+    fn void ask(const ref string label, const ref DynamicArray<uint8> file, const ref TextureOptions options, bool atOnce) {
+        string want = textureOf(r: decode(bytes: file.view(), options: options));
+        TextureRequest r = request(bytes: file.view(), options: options);
+        if (atOnce) {
+            string got = polled(r: ref r);
+            this.held(name: "${label}, refused before anything is transcoded", so: got == want && want.startsWith(prefix: "refused"), why: "${got}, where ${want}");
+            return;
+        }
+        this.flights.add(item: Flight.of(asking: give r, label: copy label, want: give want));
+    }
+
+    fn void every() {
+        TextureTable t = TextureTable.make();
+        fillExpectedTextures(t: ref t);
+        for (isize i = 0; i < t.count(); i = i + 1) {
+            string name = t.nameAt(at: i);
+            TextureFormat f = t.rowAt(at: i).format;
+            string into = textureName(f: f);
+            this.ask(label: "${name} as ${into}", file: fixture(name: "ktx2/textures/${name}"), options: optionsFor(format: f), atOnce: false);
+        }
+        // refused by the transcoder: a level's blocks, its codebooks, its Zstandard frame; and by the plan, or the header
+        TextureOptions bc7 = optionsFor(format: TextureFormat::Bc7RgbaUnorm);
+        this.ask(label: "a level refused", file: fixture(name: "ktx2/textures/etc1s-one-long-code.ktx2"), options: bc7, atOnce: false);
+        DynamicArray<uint8> file = fixture(name: "ktx2/textures/etc1s-rgba-64x64.ktx2");
+        isize books = cast<isize>(file[64]) + 256 * cast<isize>(file[65]) + 40;
+        for (isize i = 0; i < 4; i = i + 1) { file[books + i] = 0; }
+        this.ask(label: "codebooks refused", file: file, options: bc7, atOnce: false);
+        file = fixture(name: "ktx2/textures/uastc-rgba-64x64.ktx2");
+        file[cast<isize>(file[80]) + 256 * cast<isize>(file[81])] = 0;
+        this.ask(label: "a Zstandard frame refused", file: file, options: bc7, atOnce: false);
+        this.ask(label: "a file under zlib", file: fixture(name: "ktx2/textures/uastc-rgba-zlib-16x16.ktx2"), options: bc7, atOnce: true);
+        // a request holds the texture three times, the worker's, its answer and the program's, and the worker's copy of the file
+        file = fixture(name: "ktx2/textures/uastc-rgb-64x64.ktx2");
+        TextureOptions few = copy bc7;
+        few.limits.maxBytes = 3 * 4096 + cast<int64>(file.length());
+        this.ask(label: "a request's least maxBytes", file: file, options: few, atOnce: false);
+        few.limits.maxBytes = few.limits.maxBytes - 1;
+        TextureRequest over = request(bytes: file.view(), options: few);
+        few.limits.maxBytes = 4095;
+        string want = textureOf(r: decode(bytes: file.view(), options: few));
+        string got = polled(r: ref over);
+        this.held(name: "a request a byte past its maxBytes", so: got == want && want.startsWith(prefix: "refused: limit"), why: "${got}, where ${want}");
+        // 2048 by 2048 texels, 16 MiB of them, more than the wasm's memory as it starts: the worker's grows
+        DynamicArray<uint8> large = DynamicArray.empty();
+        isize head = cast<isize>(file[80]) + 256 * cast<isize>(file[81]);
+        large.addAll(items: file.view().slice(from: 0, count: head));
+        for (isize i = 0; i < 4194304; i = i + 1) { large.add(item: 0); }
+        // its width and height; and its one level's bytes, stored and undone
+        InlineArray<isize>#(4) sizes = [20, 24, 88, 96];
+        for (isize i = 0; i < 4; i = i + 1) {
+            uint32 v = i < 2 ? 2048ui32 : 4194304ui32;
+            for (isize k = 0; k < 4; k = k + 1) { large[sizes[i] + k] = truncate<uint8>(v >> cast<uint32>(8 * k)); }
+        }
+        this.ask(label: "a texture the worker's memory grows for", file: large, options: TextureOptions.defaults(), atOnce: false);
+        this.ask(label: "a file of no bytes", file: DynamicArray.empty(), options: bc7, atOnce: true);
+    }
+
+    // A few files of both kinds, `what` said of each.
+    fn void some(const ref string what) {
+        InlineArray<string>#(5) names = ["etc1s-rgba-64x64", "uastc-rgba-64x64", "etc1s-rgb-mips-36x20", "uastc-rgb-mips-32x32", "uastc-rgba-1x1"];
+        foreach (const ref string name in names) {
+            this.ask(label: "${name} ${what}", file: fixture(name: "ktx2/textures/${name}.ktx2"), options: optionsFor(format: TextureFormat::Bc7RgbaUnorm), atOnce: false);
+        }
+    }
+
+    // Every flight polled once: whether none is left. `ends` is the refusal wanted of each where its worker ends.
+    fn bool landed(const ref string ends) {
+        int32 now = 0;
+        isize i = 0;
+        while (i < this.flights.length()) {
+            this.flights[i].ticks = this.flights[i].ticks + 1;
+            string got = polled(r: ref this.flights[i].asking);
+            if (got == "pending" && this.flights[i].ticks <= PATIENCE) { i = i + 1; continue; }
+            Flight done = this.flights.remove(index: i);
+            now = now + 1;
+            string label = copy done.label;
+            string want = ends.isEmpty() ? copy done.want : copy ends;
+            // where the codebooks are is all that is known of a file its worker ended at
+            bool so = ends.isEmpty() ? got == want : got.startsWith(prefix: want);
+            this.held(name: label, so: so, why: "${got}, where ${want}");
+            string after = polled(r: ref done.asking);
+            string then = got.startsWith(prefix: "refused") ? copy got : "refused: taken";
+            this.held(name: "${label}, polled again", so: after == then, why: "${after}, where ${then}");
+        }
+        if (now > this.burst) { this.burst = now; }
+        this.answered = this.answered + now;
+        if (now > 0) { this.last = monotonicNow(); }
+        return this.flights.length() == 0;
+    }
+
+    unsafe fn string counts() {
+        int32 made = texturetests_count(what: 0); int32 ended = texturetests_count(what: 1); int32 most = texturetests_count(what: 3);
+        int32 files = texturetests_count(what: 4); int32 none = texturetests_count(what: 5);
+        int32 once = this.burst;
+        return "${made} workers made, ${ended} ended, ${most} at once; ${files} files held; ${none} barred; ${once} answered in one tick";
+    }
+
+    unsafe fn void meets(int32 browser) { texturetests_browser(mode: browser); this.burst = 0; this.answered = 0; }
+    fn void on() { this.stage = this.stage + 1; this.asked = false; }
+
+    // The files a browser that makes no worker is asked for: every one answered, by this thread, one a tick.
+    unsafe fn void byThisThread(const ref string what, int32 browser) {
+        if (!this.asked) { this.meets(browser: browser); this.some(what: what); this.asked = true; return; }
+        if (!this.landed(ends: "")) { return; }
+        int32 none = texturetests_count(what: 5);
+        this.held(name: "${what}: one file a tick, and no worker made again", so: this.burst == 1 && none == 1, why: this.counts());
+        this.on();
+    }
+
+    unsafe fn void next() {
+        int32 made = texturetests_count(what: 0);
+        int32 ended = texturetests_count(what: 1);
+        int32 most = texturetests_count(what: 3);
+        int32 none = texturetests_count(what: 5);
+        if (this.stage == 0) {
+            if (!this.asked) { this.meets(browser: 0); this.every(); this.asked = true; return; }
+            if (!this.landed(ends: "")) { return; }
+            int32 n = this.answered;
+            this.held(name: "every texture answered", so: n == 65, why: "${n}, where 65");
+            this.held(name: "every texture, by whom", so: this.workers ? made == 2 && most == 2 && none == 0 : made == 0 && this.burst == 1 && none == 1, why: this.counts());
+            this.held(name: "every texture, what is held after", so: texturetests_count(what: 4) == 0, why: this.counts());
+            this.on();
+            return;
+        }
+        if (this.stage == 1) {
+            if (!this.asked) {
+                this.some(what: "dropped");
+                this.flights.clear();
+                this.held(name: "requests dropped, what is held", so: texturetests_count(what: 4) == 0, why: this.counts());
+                this.some(what: "after others were dropped");
+                this.asked = true;
+                return;
+            }
+            if (!this.landed(ends: "")) { return; }
+            this.held(name: "what is held after requests were dropped", so: texturetests_count(what: 4) == 0, why: this.counts());
+            this.on();
+            return;
+        }
+        if (!this.workers) { this.stage = 100; return; }
+        if (this.stage == 2) {
+            // files given to workers that have rested most of a second, which then rest a second from the last of them
+            if (this.asked && !this.landed(ends: "")) { return; }
+            int64 rested = monotonicNow().since(earlier: this.last).asMillis();
+            if (rested < 600) { return; }
+            if (!this.asked) { this.some(what: "by workers at rest"); this.asked = true; return; }
+            this.held(name: "workers given files while at rest are not ended", so: made == 2 && ended == 0, why: this.counts() + ", ${rested} ms");
+            this.on();
+            return;
+        }
+        if (this.stage == 3) {
+            int64 rested = monotonicNow().since(earlier: this.last).asMillis();
+            if (ended < made && rested < 5000) { return; }
+            this.held(name: "workers with nothing to do ended in a second", so: ended == made && rested >= 900 && rested < 5000, why: this.counts() + ", ${rested} ms");
+            this.on();
+            return;
+        }
+        if (this.stage == 4) {
+            if (!this.asked) { this.some(what: "after the workers ended"); this.asked = true; return; }
+            if (!this.landed(ends: "")) { return; }
+            this.held(name: "workers made again", so: made == 4 && most == 2 && none == 0, why: this.counts());
+            this.on();
+            return;
+        }
+        if (this.stage == 5) { this.byThisThread(what: "with no Worker", browser: 1); return; }
+        if (this.stage == 6) { this.byThisThread(what: "with a worker that finds no wasm", browser: 3); return; }
+        if (this.stage == 7) { this.byThisThread(what: "with a worker that never starts", browser: 4); return; }
+        if (this.stage == 8) {
+            // each file refused, and no worker given another after its first
+            if (!this.asked) { this.meets(browser: 2); this.some(what: "with a worker that ends at it"); this.asked = true; this.before = made; return; }
+            if (!this.landed(ends: "refused: image data")) { return; }
+            int32 since = made - this.before;
+            this.held(name: "a worker made for each file one ended at", so: since == 5 && none == 0 && texturetests_count(what: 4) == 0, why: "${since}; " + this.counts());
+            this.on();
+            return;
+        }
+        if (this.stage == 9) {
+            if (!this.asked) { this.meets(browser: 5); this.some(what: "with a wasm of no media type"); this.asked = true; return; }
+            if (!this.landed(ends: "")) { return; }
+            this.held(name: "with a wasm of no media type, by a worker", so: none == 0, why: this.counts());
+            this.stage = 100;
+        }
+    }
+
+    public unsafe fn bool tick() {
+        if (this.stage < 100) { this.next(); return true; }
+        int32 n = this.run.count();
+        int32 f = this.run.failures();
+        println(s: "image tests: ${n} cases, ${f} failed");
+        quit(code: f == 0 ? 0 : 1);
+        return false;
+    }
+    public fn void lifecycle(Lifecycle event) { }
+}
+
+// `page` where this is to be a browser's, whose Worker is held to be there, and else node's, to have none.
+unsafe fn uint8 texturePageCases(Run run, bool page) {
+    texturetests_browser(mode: 0);
+    bool workers = texturetests_count(what: 6) == 1;
+    if (workers != page) {
+        println(s: workers ? "FAIL texture page: --textures=node, and here is a Worker" : "FAIL texture page: --textures, and this browser has no Worker");
+        return 1;
+    }
+    Owned<App> app = new TexturePage.of(run: give run, workers: workers);
+    runApp(app: give app, pace: Pace::EveryRefresh);
+    return 0;
+}

@@ -1,0 +1,29 @@
+// The rows of expected_textures.kama: what Basis Universal's own reader makes of each texture fixture in each format.
+
+import { std::collections::DynamicArray, image::TextureFormat };
+export { TextureTable, TextureRow };
+
+type value TextureRow {
+    public TextureFormat format;
+    public isize width;
+    public isize height;
+    public isize levels;
+    public bool alpha;
+    public uint32 crc;
+    public ctor of(TextureFormat format, isize width, isize height, isize levels, bool alpha, uint32 crc) {
+        this.format = format; this.width = width; this.height = height; this.levels = levels; this.alpha = alpha; this.crc = crc;
+    }
+}
+
+type resource TextureTable {
+    DynamicArray<string> names = DynamicArray.empty();
+    DynamicArray<TextureRow> rows = DynamicArray.empty();
+    public default ctor make() { }
+    public fn void add(const ref string name, TextureFormat format, isize width, isize height, isize levels, bool alpha, uint32 crc) {
+        this.names.add(item: copy name);
+        this.rows.add(item: TextureRow.of(format: format, width: width, height: height, levels: levels, alpha: alpha, crc: crc));
+    }
+    public const fn isize count() { return this.rows.length(); }
+    public const fn string nameAt(isize at) { return copy this.names[at]; }
+    public const fn TextureRow rowAt(isize at) { return this.rows[at]; }
+}

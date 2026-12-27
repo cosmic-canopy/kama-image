@@ -1,6 +1,6 @@
 {
   "name": "@kama/image",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "MIT OR Apache-2.0",
   "description": "Image codecs for every kama target: decoding and encoding PNG first, then the formats renderers and tools read",
   "repository": "https://github.com/cosmic-canopy/kama-image",
@@ -18,11 +18,13 @@
     "jpeg": { "visibility": "public",
              "modules": { "detail": { "visibility": ["jpeg"] } } },
     "webp": { "visibility": "public" },
-    "ktx2": { "visibility": "public" },
+    "ktx2": { "visibility": "public",
+             "modules": { "detail": { "visibility": ["ktx2", "web"] } } },
     "png": { "visibility": "public",
              "modules": { "detail": { "visibility": ["png"] } } },
     "web": { "visibility": "internal" }
   },
   "cincludes": ["csrc"],
-  "jsLibraries": ["js/imageseam.js"]
+  "csources": ["csrc/basisseam.cpp", "third_party/basisu/zstd/zstddeclib.c"],
+  "jsLibraries": ["js/imageseam.js", "js/ktx2seam.js"]
 }

@@ -1,0 +1,33 @@
+file @compileFor(!ARCH_WASM32);
+// A KTX2's request natively (request.kama): transcoded as it is asked for, or by the workers it is handed.
+
+import {
+    std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned, std::memory::Shared,
+    image::TextureData, image::TextureOptions, image::TextureRequest, image::Job, image::Workers,
+    image::web::Texturing, image::web::Answering, decode,
+};
+export { ask, askOn };
+
+fn TextureRequest ask(ConstView<uint8> bytes, const ref TextureOptions options) {
+    return TextureRequest.answered(result: decode(bytes: bytes, options: options));
+}
+
+// The transcode of a copy of the file, on the thread that runs it.
+type resource Ktx2Job implements Job, Sendable {
+    DynamicArray<uint8> file;
+    TextureOptions options;
+    Answering<TextureData> to;
+    public ctor of(DynamicArray<uint8> file, TextureOptions options, Answering<TextureData> to) { this.file = give file; this.options = options; this.to = give to; }
+    public fn void run() {
+        if (this.to.wanted()) { this.to.answer(result: decode(bytes: this.file.view(), options: this.options)); }
+    }
+}
+
+fn TextureRequest askOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+    Texturing texturing = Texturing.on(workers: copy workers);
+    DynamicArray<uint8> file = DynamicArray.empty();
+    file.addAll(items: bytes);
+    Owned<Job> job = new Ktx2Job.of(file: give file, options: options, to: texturing.answering());
+    workers.run(job: give job);
+    return TextureRequest.asked(texturing: give texturing);
+}

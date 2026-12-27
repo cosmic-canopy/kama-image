@@ -1,0 +1,458 @@
+// KTX2's decode (IMG-5; SPEC.md § KTX2's decode): glTF's two kinds of texture, each fixture under
+// tests/fixtures/ktx2/textures/ (tools/reference/ktx2-textures.sh, `ktx create`) held, in every format it can become, to
+// what Basis Universal's own reader makes of it, which libktx's agrees with (expected_textures.kama).
+
+import {
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::digest::crc32::Crc32, std::digest::crc32::crc32,
+    image::ImageError, image::ImageErrorKind, image::AlphaMode, image::ColorSpace, image::Transfer, image::Primaries,
+    image::TextureData, image::TextureFormat, image::TextureOptions,
+    image::ktx2::decode, image::ktx2::readHeader, image::ktx2::Ktx2Header,
+    Run, TextureTable, TextureRow, fillExpectedTextures, fixture, Ktx2Table, fillKtx2Expected,
+};
+
+export { textureCases, textureName, textureOf, optionsFor };
+
+fn string textureName(TextureFormat f) {
+    return match (f) {
+        case Rgba8Unorm: "Rgba8Unorm"; case Bc7RgbaUnorm: "Bc7RgbaUnorm"; case Etc2Rgb8Unorm: "Etc2Rgb8Unorm";
+        case Etc2Rgba8Unorm: "Etc2Rgba8Unorm"; case Astc4x4Unorm: "Astc4x4Unorm"; case _: "a later format";
+    };
+}
+
+fn string alphaWord(AlphaMode a) {
+    return match (a) { case Opaque: "opaque"; case Straight: "straight"; case Premultiplied: "premultiplied"; };
+}
+
+// A device that takes `format` and no other compressed one.
+fn TextureOptions optionsFor(TextureFormat format) {
+    TextureOptions o = TextureOptions.defaults();
+    o.bc = format == TextureFormat::Bc7RgbaUnorm;
+    o.etc2 = format == TextureFormat::Etc2Rgb8Unorm || format == TextureFormat::Etc2Rgba8Unorm;
+    o.astc = format == TextureFormat::Astc4x4Unorm;
+    return o;
+}
+
+// A decode as words: the texture's format, size, levels, alpha and the CRC-32 of its levels' bytes, or why it was refused.
+fn string textureOf(Result<TextureData, ImageError> r) {
+    return match (give r) {
+        case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+        case Ok(value: t): {
+            Crc32 sum = Crc32.make();
+            // level by level, as a program uploads it, so a level out of its place is another sum
+            borrow t.bytes() as b {
+                for (isize i = 0; i < t.levels(); i = i + 1) { sum.update(bytes: b.slice(from: t.levelStart(level: i), count: t.levelBytes(level: i))); }
+            }
+            string f = textureName(f: t.format());
+            isize w = t.width(); isize h = t.height(); isize l = t.levels(); uint32 c = sum.finish();
+            string a = alphaWord(a: t.alpha());
+            := "${f} ${w}x${h} ${l} ${a} ${c}";
+        }
+    };
+}
+
+fn void held(ref Run run, const ref string name, const ref string got, const ref string want) {
+    string label = "ktx2 texture: ${name}";
+    if (got == want) { run.pass(); } else { run.fail(name: label, why: "${got}, where ${want}"); }
+}
+
+fn string decoded(ConstView<uint8> bytes, const ref TextureOptions options) { return textureOf(r: decode(bytes: bytes, options: options)); }
+
+// Every fixture in every format it can become. A texture whose sides are no multiple of 4 is RGBA8 whatever the device takes.
+fn void everyFormat(ref Run run) {
+    TextureTable t = TextureTable.make();
+    fillExpectedTextures(t: ref t);
+    string plain = "";     // the fixture's RGBA8 answer, whose row comes first
+    if (t.count() != 60) { isize n = t.count(); run.fail(name: "ktx2 texture: the table", why: "${n} rows, where 60"); }
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        TextureRow row = t.rowAt(at: i);
+        DynamicArray<uint8> file = fixture(name: "ktx2/textures/${name}");
+        string f = textureName(f: row.format);
+        isize w = row.width; isize h = row.height; isize l = row.levels; uint32 c = row.crc;
+        string a = row.alpha ? "straight" : "opaque";
+        string want = "${f} ${w}x${h} ${l} ${a} ${c}";
+        if (row.format == TextureFormat::Rgba8Unorm) { plain = copy want; }
+        if (w % 4 != 0 || h % 4 != 0) { want = copy plain; }
+        held(run: ref run, name: "${name} as ${f}", got: decoded(bytes: file.view(), options: optionsFor(format: row.format)), want: want);
+        // the same file where a program may hold it, at an odd address, though the levels in it are at multiples of 4 and 16
+        DynamicArray<uint8> after = DynamicArray.empty();
+        after.add(item: 0);
+        after.addAll(items: file.view());
+        held(run: ref run, name: "${name} as ${f}, a byte on", got: decoded(bytes: after.view().slice(from: 1, count: file.length()), options: optionsFor(format: row.format)), want: want);
+    }
+}
+
+// Which format a device's features give each kind, as Khronos' guide orders them.
+fn void chosen(ref Run run) {
+    InlineArray<string>#(3) names = ["etc1s-rgb-64x64", "etc1s-rgba-64x64", "uastc-rgba-64x64"];
+    // for each of bc, etc2 and astc set or not, as the bits 1, 2 and 4: R rgba8, B bc7, E etc2 rgb, F etc2 rgba, A astc
+    InlineArray<string>#(3) wants = ["RBEERBEE", "RBFFRBFF", "RBRBAAAA"];
+    for (isize n = 0; n < 3; n = n + 1) {
+        string file = copy names[n];
+        DynamicArray<uint8> bytes = fixture(name: "ktx2/textures/${file}.ktx2");
+        for (isize bits = 0; bits < 8; bits = bits + 1) {
+            TextureOptions o = TextureOptions.defaults();
+            o.bc = bits % 2 == 1;
+            o.etc2 = bits / 2 % 2 == 1;
+            o.astc = bits / 4 == 1;
+            Result<TextureData, ImageError> r = decode(bytes: bytes.view(), options: o);
+            string got = match (give r) {
+                case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+                case Ok(value: t): textureName(f: t.format());
+            };
+            uint8 letter = wants[n][bits];
+            string want = letter == 82 ? "Rgba8Unorm" : letter == 66 ? "Bc7RgbaUnorm" : letter == 69 ? "Etc2Rgb8Unorm" : letter == 70 ? "Etc2Rgba8Unorm" : "Astc4x4Unorm";
+            held(run: ref run, name: "${file} for the features ${bits}", got: got, want: want);
+        }
+    }
+    // the same blocks, two texels of the last column or row unused: WebGPU makes no compressed texture of either size
+    for (isize at = 20; at <= 24; at = at + 4) {
+        DynamicArray<uint8> bytes = fixture(name: "ktx2/textures/uastc-rgba-64x64.ktx2");
+        poke(b: ref bytes, at: at, value: 62);
+        TextureOptions o = TextureOptions.defaults();
+        o.bc = true;
+        Result<TextureData, ImageError> r = decode(bytes: bytes.view(), options: o);
+        string got = match (give r) {
+            case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+            case Ok(value: t): { string f = textureName(f: t.format()); isize w = t.width(); isize h = t.height(); := "${f} ${w}x${h}"; }
+        };
+        held(run: ref run, name: "uastc-rgba-64x64 with 62 at ${at}", got: got, want: at == 20 ? "Rgba8Unorm 62x64" : "Rgba8Unorm 64x62");
+    }
+}
+
+fn string facts(const ref TextureData t) {
+    ColorSpace s = t.colorSpace();
+    string transfer = match (s.transfer) { case Srgb: "srgb"; case Linear: "linear"; case _: "another"; };
+    string primaries = match (s.primaries) { case Bt709: "bt709"; case _: "another"; };
+    isize d = t.depth(); isize l = t.layers(); isize f = t.faces();
+    string out = "${transfer} ${primaries} ${d} ${l} ${f}";
+    for (isize i = 0; i < t.levels(); i = i + 1) {
+        isize w = t.levelWidth(level: i); isize h = t.levelHeight(level: i); isize ld = t.levelDepth(level: i);
+        isize row = t.rowBytes(level: i); isize rows = t.rows(level: i);
+        isize size = t.levelBytes(level: i);
+        out = "${out}; ${w}x${h}x${ld} ${rows} of ${row}, ${size}";
+    }
+    return out;
+}
+
+fn void factsOf(ref Run run, const ref string name, TextureFormat format, const ref string want) {
+    DynamicArray<uint8> file = fixture(name: "ktx2/textures/${name}.ktx2");
+    Result<TextureData, ImageError> r = decode(bytes: file.view(), options: optionsFor(format: format));
+    string got = match (give r) { case Ok(value: t): facts(t: t); case Err(error: e): { string m = e.message(); := "refused: ${m}"; } };
+    string f = textureName(f: format);
+    held(run: ref run, name: "${name}'s facts as ${f}", got: got, want: want);
+}
+
+fn void eachLevel(ref Run run) {
+    factsOf(run: ref run, name: "uastc-rgba-mips-36x20", format: TextureFormat::Bc7RgbaUnorm,
+            want: "srgb bt709 1 1 1; 36x20x1 5 of 144, 720; 18x10x1 3 of 80, 240; 9x5x1 2 of 48, 96; 4x2x1 1 of 16, 16; 2x1x1 1 of 16, 16; 1x1x1 1 of 16, 16");
+    factsOf(run: ref run, name: "etc1s-rgb-mips-36x20", format: TextureFormat::Etc2Rgb8Unorm,
+            want: "srgb bt709 1 1 1; 36x20x1 5 of 72, 360; 18x10x1 3 of 40, 120; 9x5x1 2 of 24, 48; 4x2x1 1 of 8, 8; 2x1x1 1 of 8, 8; 1x1x1 1 of 8, 8");
+    factsOf(run: ref run, name: "uastc-rgba-mips-13x7", format: TextureFormat::Rgba8Unorm,
+            want: "srgb bt709 1 1 1; 13x7x1 7 of 52, 364; 6x3x1 3 of 24, 72; 3x1x1 1 of 12, 12; 1x1x1 1 of 4, 4");
+    factsOf(run: ref run, name: "etc1s-rgb-linear-4x4", format: TextureFormat::Etc2Rgb8Unorm, want: "linear bt709 1 1 1; 4x4x1 1 of 8, 8");
+}
+
+fn void poke(ref DynamicArray<uint8> b, isize at, uint32 value) {
+    for (isize i = 0; i < 4; i = i + 1) { b[at + i] = truncate<uint8>(value >> cast<uint32>(8 * i)); }
+}
+fn uint32 peek(const ref DynamicArray<uint8> b, isize at) {
+    uint32 v = 0;
+    for (isize i = 0; i < 4; i = i + 1) { v = v | (cast<uint32>(b[at + i]) << cast<uint32>(8 * i)); }
+    return v;
+}
+
+// One fixture with one number of it changed, and what it is refused as.
+fn void changed(ref Run run, const ref string file, const ref string what, isize at, uint32 value, const ref string want) {
+    DynamicArray<uint8> b = fixture(name: "ktx2/textures/${file}.ktx2");
+    poke(b: ref b, at: at, value: value);
+    held(run: ref run, name: "${file} with ${what}", got: decoded(bytes: b.view(), options: optionsFor(format: TextureFormat::Bc7RgbaUnorm)), want: want);
+}
+
+// Whether `name`, a file the header read's cases hold (ktx2.kama), is one of glTF's two kinds, so its texture decodes.
+fn bool basis(const ref string name) {
+    return name == "real/etc1s-rgba.ktx2" || name == "real/etc1s-rgb.ktx2" || name == "real/uastc-zstd.ktx2"
+        || name == "crafted/uastc.ktx2" || name == "crafted/uastc-rrr.ktx2";
+}
+
+// Those files decoded: one whose header is refused is refused alike, one with a format of Vulkan's is Unsupported at its
+// `vkFormat`, one of another colour model at that, and one of glTF's kinds decodes, but for two whose global data has no
+// codebooks.
+fn void otherKinds(ref Run run) {
+    Ktx2Table t = Ktx2Table.make();
+    fillKtx2Expected(t: ref t);
+    int32 decodes = 0;
+    int32 formats = 0;
+    for (isize i = 0; i < t.count(); i = i + 1) {
+        string name = t.nameAt(at: i);
+        DynamicArray<uint8> b = fixture(name: "ktx2/${name}");
+        string got = decoded(bytes: b.view(), options: TextureOptions.defaults());
+        Result<Ktx2Header, ImageError> read = readHeader(bytes: b.view());
+        string want = match (read) {
+            case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+            case Ok(value: h): {
+                isize model = cast<isize>(peek(b: b, at: 48)) + 12;
+                bool gltf = h.colorModel() == 163 || h.colorModel() == 166;
+                := h.vkFormat() != 0 ? "refused: unsupported at byte 12" : !gltf ? "refused: unsupported at byte ${model}"
+                    : basis(name: name) ? "a texture" : "refused: header at byte 72";
+            }
+        };
+        // the four files with a size of 2^31 have a format too, though where isize cannot hold one its read says so first
+        if (want == "refused: unsupported at byte 12" || want.startsWith(prefix: "refused: limit")) { formats = formats + 1; }
+        if (want == "a texture" && !got.startsWith(prefix: "refused")) { got = "a texture"; decodes = decodes + 1; }
+        held(run: ref run, name: name, got: got, want: want);
+    }
+    held(run: ref run, name: "those files, counted", got: "${decodes} textures, ${formats} formats", want: "5 textures, 78 formats");
+}
+
+// What a file says that a decode does not do, or that its level data does not bear out, each at the byte that says it.
+fn void refusals(ref Run run) {
+    string u = "uastc-rgba-linear-4x4";
+    changed(run: ref run, file: u, what: "a height of 0", at: 24, value: 0, want: "refused: unsupported at byte 24");
+    changed(run: ref run, file: u, what: "a depth of 1", at: 28, value: 1, want: "refused: unsupported at byte 28");
+    changed(run: ref run, file: u, what: "an array of 1", at: 32, value: 1, want: "refused: unsupported at byte 32");
+    changed(run: ref run, file: u, what: "6 faces", at: 36, value: 6, want: "refused: unsupported at byte 36");
+    changed(run: ref run, file: u, what: "no levels, so the program is to make them", at: 40, value: 0, want: "Bc7RgbaUnorm 4x4 1 straight 34166694");
+    DynamicArray<uint8> b = fixture(name: "ktx2/textures/uastc-rgba-linear-4x4.ktx2");
+    isize dfd = cast<isize>(peek(b: b, at: 48)) + 4;
+    uint32 model = peek(b: b, at: dfd + 8);
+    uint32 sample = peek(b: b, at: dfd + 24);
+    isize modelAt = dfd + 8;
+    changed(run: ref run, file: u, what: "UASTC HDR's model", at: modelAt, value: (model & 0xFFFFFF00ui32) | 167ui32, want: "refused: unsupported at byte ${modelAt}");
+    // the fourth channel holds the file's alpha, or its second channel; or else nothing
+    changed(run: ref run, file: u, what: "the channels RRRG", at: dfd + 24, value: (sample & 0xF0FFFFFFui32) | 0x05000000ui32, want: "Bc7RgbaUnorm 4x4 1 straight 34166694");
+    changed(run: ref run, file: u, what: "the channels RGB", at: dfd + 24, value: sample & 0xF0FFFFFFui32, want: "Bc7RgbaUnorm 4x4 1 opaque 34166694");
+    changed(run: ref run, file: u, what: "the channels RRR", at: dfd + 24, value: (sample & 0xF0FFFFFFui32) | 0x04000000ui32, want: "Bc7RgbaUnorm 4x4 1 opaque 34166694");
+    changed(run: ref run, file: u, what: "its alpha multiplied in", at: modelAt, value: model | 0x01000000ui32, want: "Bc7RgbaUnorm 4x4 1 premultiplied 34166694");
+    changed(run: ref run, file: "uastc-rgb-64x64", what: "its alpha multiplied in, and no alpha", at: modelAt, value: model | 0x01000000ui32,
+            want: "Bc7RgbaUnorm 64x64 1 opaque 1436163032");
+    held(run: ref run, name: "UASTC under zlib", got: decoded(bytes: fixture(name: "ktx2/textures/uastc-rgba-zlib-16x16.ktx2").view(), options: TextureOptions.defaults()),
+         want: "refused: unsupported at byte 44");
+    // a level's size once its supercompression is undone is its blocks'
+    changed(run: ref run, file: "uastc-rgba-64x64", what: "a level of a block fewer", at: 96, value: 4080, want: "refused: header at byte 96");
+    changed(run: ref run, file: "uastc-rgba-64x64", what: "a level of 4 GiB more", at: 100, value: 1, want: "refused: header at byte 96");
+    changed(run: ref run, file: "uastc-rgb-mips-32x32", what: "its last level a block more", at: 80 + 24 * 5 + 16, value: 32, want: "refused: header at byte 216");
+
+    // ETC1S's second sample, and its global data: its counts, its codebooks and each slice
+    string e = "etc1s-rgba-64x64";
+    DynamicArray<uint8> f = fixture(name: "ktx2/textures/etc1s-rgba-64x64.ktx2");
+    isize sgd = cast<isize>(peek(b: f, at: 64));
+    uint32 size = peek(b: f, at: 72);
+    uint32 level = peek(b: f, at: 88);
+    isize second = dfd + 40;
+    isize channel = second + 3;
+    uint32 was = peek(b: f, at: second);
+    changed(run: ref run, file: e, what: "a second slice of green", at: second, value: (was & 0xF0FFFFFFui32) | 0x04000000ui32, want: "Bc7RgbaUnorm 64x64 1 straight 3338570579");
+    changed(run: ref run, file: e, what: "a second slice of red", at: second, value: (was & 0xF0FFFFFFui32) | 0x03000000ui32, want: "refused: header at byte ${channel}");
+    changed(run: ref run, file: e, what: "global data too short for its levels", at: 72, value: 39, want: "refused: header at byte 72");
+    changed(run: ref run, file: e, what: "global data too short for its codebooks", at: 72, value: size - 1, want: "refused: header at byte 72");
+    uint32 counts = peek(b: f, at: sgd);
+    isize selectors = sgd + 2;
+    changed(run: ref run, file: e, what: "no endpoints", at: sgd, value: counts & 0xFFFF0000ui32, want: "refused: header at byte ${sgd}");
+    changed(run: ref run, file: e, what: "no selectors", at: sgd, value: counts & 0x0000FFFFui32, want: "refused: header at byte ${selectors}");
+    for (isize i = 1; i < 4; i = i + 1) {
+        isize at = sgd + 4 * i;
+        changed(run: ref run, file: e, what: "none of codebook ${i}", at: at, value: 0, want: "refused: header at byte ${at}");
+        changed(run: ref run, file: e, what: "a byte more of codebook ${i} than there is", at: at, value: peek(b: f, at: at) + 1, want: "refused: header at byte 72");
+        changed(run: ref run, file: e, what: "4 GiB of codebook ${i}", at: at, value: 0xFFFFFFFFui32, want: "refused: header at byte 72");
+    }
+    changed(run: ref run, file: e, what: "a byte of extended data past the global data", at: sgd + 16, value: 1, want: "refused: header at byte 72");
+    for (isize i = 0; i < 2; i = i + 1) {
+        isize at = sgd + 24 + 8 * i;
+        uint32 from = peek(b: f, at: at);
+        changed(run: ref run, file: e, what: "slice ${i} empty", at: at + 4, value: 0, want: "refused: header at byte ${at}");
+        changed(run: ref run, file: e, what: "slice ${i} a byte past its level", at: at + 4, value: level - from + 1, want: "refused: header at byte ${at}");
+        changed(run: ref run, file: e, what: "slice ${i} from its level's end", at: at, value: level, want: "refused: header at byte ${at}");
+        changed(run: ref run, file: e, what: "slice ${i} from 4 GiB on", at: at, value: 0xFFFFFFFFui32, want: "refused: header at byte ${at}");
+    }
+    isize alphaAt = sgd + 32;
+    changed(run: ref run, file: e, what: "its alpha slice at its colour's start", at: alphaAt, value: 0, want: "refused: header at byte ${alphaAt}");
+
+    // the 13 by 7 file turned, each of its levels the same count of blocks: a width that halves to nothing before the height
+    DynamicArray<uint8> tall = fixture(name: "ktx2/textures/uastc-rgba-mips-13x7.ktx2");
+    poke(b: ref tall, at: 20, value: 7);
+    poke(b: ref tall, at: 24, value: 13);
+    Result<TextureData, ImageError> turned = decode(bytes: tall.view(), options: TextureOptions.defaults());
+    string sizes = match (give turned) {
+        case Err(error: x): { string m = x.message(); := "refused: ${m}"; }
+        case Ok(value: t): {
+            string all = "";
+            for (isize i = 0; i < t.levels(); i = i + 1) { isize w = t.levelWidth(level: i); isize h = t.levelHeight(level: i); all = all + " ${w}x${h}"; }
+            := give all;
+        }
+    };
+    held(run: ref run, name: "uastc-rgba-mips-13x7 turned", got: sizes, want: " 7x13 3x6 1x3 1x1");
+
+    // data only the transcoder can find malformed: Zstandard's frame, a block of no mode of UASTC's, a level's Huffman codes
+    // run out, and the codebooks
+    DynamicArray<uint8> z = fixture(name: "ktx2/textures/uastc-rgba-64x64.ktx2");
+    uint32 data = peek(b: z, at: 80);
+    changed(run: ref run, file: "uastc-rgba-64x64", what: "no Zstandard frame", at: cast<isize>(data), value: 0, want: "refused: image data at byte ${data}");
+    changed(run: ref run, file: "uastc-rgba-64x64", what: "a level cut 8 bytes short", at: 88, value: peek(b: z, at: 88) - 8, want: "refused: image data at byte ${data}");
+    // a whole frame, of 255 blocks where the level has 256: the last is memory nothing wrote
+    DynamicArray<uint8> little = fixture(name: "ktx2/textures/uastc-rgba-64x64.ktx2");
+    isize frame = cast<isize>(data);
+    poke(b: ref little, at: 88, value: 11);
+    poke(b: ref little, at: frame, value: 0xFD2FB528ui32);
+    poke(b: ref little, at: frame + 4, value: 0x830EF060ui32);
+    poke(b: ref little, at: frame + 8, value: 0x7Fui32);
+    held(run: ref run, name: "uastc-rgba-64x64 with a frame a block short", got: decoded(bytes: little.view(), options: TextureOptions.defaults()),
+         want: "refused: image data at byte ${data}");
+    data = peek(b: b, at: 80);
+    changed(run: ref run, file: u, what: "a block of UASTC's reserved mode", at: cast<isize>(data), value: 0x45ui32, want: "refused: image data at byte ${data}");
+    DynamicArray<uint8> m = fixture(name: "ktx2/textures/uastc-rgba-mips-36x20.ktx2");
+    data = peek(b: m, at: 80 + 24 * 3);
+    changed(run: ref run, file: "uastc-rgba-mips-36x20", what: "level 3's block of UASTC's reserved mode", at: cast<isize>(data), value: 0x45ui32,
+            want: "refused: image data at byte ${data}");
+    isize books = sgd + 40;
+    changed(run: ref run, file: e, what: "endpoints of zeros", at: books, value: 0, want: "refused: image data at byte ${books}");
+    // a table whose one symbol's code is longer than the transcoder looks up at once, and a level that takes the branch no
+    // symbol uses: Basis Universal before 6d1d5f2 read it past the table's end, which a sanitizer sees and this does not
+    DynamicArray<uint8> crafted = fixture(name: "ktx2/textures/etc1s-one-long-code.ktx2");
+    data = peek(b: crafted, at: 80);
+    held(run: ref run, name: "etc1s-one-long-code", got: decoded(bytes: crafted.view(), options: TextureOptions.defaults()), want: "refused: image data at byte ${data}");
+}
+
+// The least `maxBytes` a decode of `file` as `format` runs within, by halves.
+fn int64 least(const ref DynamicArray<uint8> file, TextureFormat format) {
+    int64 refused = -1;
+    int64 enough = 1048576;
+    while (enough - refused > 1) {
+        int64 half = refused + (enough - refused) / 2;
+        TextureOptions o = optionsFor(format: format);
+        o.limits.maxBytes = half;
+        Result<TextureData, ImageError> r = decode(bytes: file.view(), options: o);
+        if (r.isOk()) { enough = half; } else { refused = half; }
+    }
+    return enough;
+}
+
+fn void withinLimits(ref Run run) {
+    // stored UASTC is its texture alone; under Zstandard its largest level is held undone beside it; ETC1S's codebooks are
+    DynamicArray<uint8> file = fixture(name: "ktx2/textures/uastc-rgb-64x64.ktx2");
+    int64 n = least(file: file, format: TextureFormat::Bc7RgbaUnorm);
+    held(run: ref run, name: "uastc-rgb-64x64's least maxBytes as BC7", got: "${n}", want: "4096");
+    n = least(file: file, format: TextureFormat::Rgba8Unorm);
+    held(run: ref run, name: "uastc-rgb-64x64's least maxBytes as RGBA8", got: "${n}", want: "16384");
+    file = fixture(name: "ktx2/textures/uastc-rgb-mips-32x32.ktx2");
+    n = least(file: file, format: TextureFormat::Bc7RgbaUnorm);
+    held(run: ref run, name: "uastc-rgb-mips-32x32's least maxBytes as BC7", got: "${n}", want: "2416");
+    file = fixture(name: "ktx2/textures/etc1s-rgb-64x64.ktx2");
+    isize sgd = cast<isize>(peek(b: file, at: 64));
+    uint32 counts = peek(b: file, at: sgd);
+    int64 books = 8 * cast<int64>(counts & 0xFFFFui32) + 11 * cast<int64>(counts >> 16);
+    n = least(file: file, format: TextureFormat::Etc2Rgb8Unorm);
+    int64 want = 2048 + 8 * 16 + books;
+    held(run: ref run, name: "etc1s-rgb-64x64's least maxBytes as ETC2", got: "${n}", want: "${want}");
+    TextureOptions o = TextureOptions.defaults();
+    o.limits.maxBytes = 16383;
+    file = fixture(name: "ktx2/textures/uastc-rgb-64x64.ktx2");
+    held(run: ref run, name: "a texture past maxBytes", got: decoded(bytes: file.view(), options: o), want: "refused: limit at byte 20");
+    o.limits.maxBytes = -1;
+    held(run: ref run, name: "a maxBytes below 0", got: decoded(bytes: file.view(), options: o), want: "refused: limit at byte 20");
+    // sizes whose product passes an int64 are refused before anything is multiplied out or allocated
+    o = optionsFor(format: TextureFormat::Bc7RgbaUnorm);
+    o.limits.maxBytes = 9223372036854775807;
+    poke(b: ref file, at: 20, value: 0x7FFFFFFCui32);
+    poke(b: ref file, at: 24, value: 0x7FFFFFFCui32);
+    held(run: ref run, name: "a texture of 2,147,483,644 by 2,147,483,644", got: decoded(bytes: file.view(), options: o), want: "refused: limit at byte 20");
+    held(run: ref run, name: "a texture of 2,147,483,644 by 2,147,483,644 as RGBA8", got: decoded(bytes: file.view(), options: optionsFor(format: TextureFormat::Rgba8Unorm)),
+         want: "refused: limit at byte 20");
+}
+
+fn string built(TextureFormat format, isize width, isize height, isize depth, isize layers, isize faces, isize levels, isize size) {
+    Result<TextureData, ImageError> r = TextureData.fromBytes(format: format, width: width, height: height, depth: depth, layers: layers, faces: faces,
+                                                              levels: levels, alpha: AlphaMode::Opaque, colorSpace: ColorSpace.srgb(), bytes: FixedArray.make(size: size));
+    return match (give r) {
+        case Err(error: e): { string m = e.message(); := "refused: ${m}"; }
+        case Ok(value: t): {
+            isize n = t.levels();
+            isize at = t.levelStart(level: n - 1);
+            isize b = t.levelBytes(level: n - 1);
+            := "${b} from ${at}";
+        }
+    };
+}
+
+// A texture made of a program's own bytes, of every shape a KTX2 may hold.
+fn void ofBytes(ref Run run) {
+    TextureFormat bc7 = TextureFormat::Bc7RgbaUnorm;
+    string no = "refused: samples";
+    held(run: ref run, name: "from bytes, 8 by 8", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 1, size: 64), want: "64 from 0");
+    held(run: ref run, name: "from bytes, its whole chain", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 4, size: 112), want: "16 from 96");
+    held(run: ref run, name: "from bytes, a level past its chain", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 5, size: 128), want: no);
+    held(run: ref run, name: "from bytes, a byte short", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 4, size: 111), want: no);
+    held(run: ref run, name: "from bytes, a byte more", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 4, size: 113), want: no);
+    held(run: ref run, name: "from bytes, none", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 1, levels: 1, size: 0), want: no);
+    held(run: ref run, name: "from bytes, a cube map", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 6, levels: 2, size: 480), want: "96 from 384");
+    held(run: ref run, name: "from bytes, an array of cube maps", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 2, faces: 6, levels: 2, size: 960), want: "192 from 768");
+    held(run: ref run, name: "from bytes, a cube map that is not square", got: built(format: bc7, width: 8, height: 4, depth: 1, layers: 1, faces: 6, levels: 1, size: 192), want: no);
+    held(run: ref run, name: "from bytes, a cube map that is deep", got: built(format: bc7, width: 8, height: 8, depth: 2, layers: 1, faces: 6, levels: 1, size: 768), want: no);
+    held(run: ref run, name: "from bytes, 5 faces", got: built(format: bc7, width: 8, height: 8, depth: 1, layers: 1, faces: 5, levels: 1, size: 320), want: no);
+    held(run: ref run, name: "from bytes, a volume deeper than it is wide", got: built(format: TextureFormat::Rgba8Unorm, width: 2, height: 2, depth: 4, layers: 1, faces: 1, levels: 3, size: 76),
+         want: "4 from 72");
+    held(run: ref run, name: "from bytes, an array of volumes", got: built(format: bc7, width: 8, height: 8, depth: 2, layers: 2, faces: 1, levels: 1, size: 256), want: no);
+    for (isize i = 0; i < 5; i = i + 1) {
+        string got = built(format: bc7, width: i == 0 ? 0 : 4, height: i == 1 ? 0 : 4, depth: i == 2 ? 0 : 1, layers: i == 3 ? 0 : 1, faces: 1, levels: i == 4 ? 0 : 1, size: 16);
+        held(run: ref run, name: "from bytes, its ${i}th size 0", got: got, want: no);
+    }
+    isize most = isizeMax();
+    held(run: ref run, name: "from bytes, sizes whose product no number holds",
+         got: built(format: TextureFormat::Rgba8Unorm, width: most, height: most, depth: 1, layers: most, faces: 1, levels: 1, size: 16), want: no);
+}
+
+fn isize isizeMax() {
+    isize v = 1;
+    while (v < (v << 1) + 1 && v < 1073741823) { v = (v << 1) + 1; }
+    return v;
+}
+
+// Every single-bit flip of one fixture, each decoded into every format it can become, and every cut of it: an answer or a
+// refusal, never the program's end. The count of each is held, and the CRC-32 of every texture's, so a flip that comes to
+// decode, or to be refused, or to decode otherwise on one leg than another, is seen. (A flip that makes a size 2^31 is
+// refused at that size where isize cannot hold it, by the header's read, and later where it can.)
+fn void damage(ref Run run, const ref string file, TextureFormat format, const ref string want) {
+    DynamicArray<uint8> b = fixture(name: "ktx2/textures/${file}.ktx2");
+    InlineArray<TextureFormat>#(2) formats = [TextureFormat::Rgba8Unorm, format];
+    int64 read = 0;
+    int64 refused = 0;
+    Crc32 answers = Crc32.make();
+    for (isize i = 0; i < b.length() * 8; i = i + 1) {
+        uint8 bit = truncate<uint8>(1ui32 << cast<uint32>(i % 8));
+        b[i / 8] = b[i / 8] ^ bit;
+        for (isize k = 0; k < 2; k = k + 1) {
+            Result<TextureData, ImageError> r = decode(bytes: b.view(), options: optionsFor(format: formats[k]));
+            string got = textureOf(r: give r);
+            if (got.startsWith(prefix: "refused")) { refused = refused + 1; continue; }
+            read = read + 1;
+            borrow got.bytes() as t { answers.update(bytes: t); }
+        }
+        b[i / 8] = b[i / 8] ^ bit;
+    }
+    int64 cuts = 0;
+    for (isize n = 0; n < b.length(); n = n + 1) {
+        Result<TextureData, ImageError> r = decode(bytes: b.view().slice(from: 0, count: n), options: optionsFor(format: format));
+        if (r.isOk()) { cuts = cuts + 1; }
+    }
+    uint32 all = answers.finish();
+    held(run: ref run, name: "${file}'s flips and cuts", got: "${read} read, ${refused} refused, ${all}; ${cuts} cuts read", want: want);
+}
+
+fn void damaged(ref Run run) {
+    damage(run: ref run, file: "etc1s-rgba-mips-13x7", format: TextureFormat::Etc2Rgba8Unorm, want: "5298 read, 5294 refused, 1043633244; 0 cuts read");
+    damage(run: ref run, file: "etc1s-rgb-1x1", format: TextureFormat::Bc7RgbaUnorm, want: "2388 read, 3148 refused, 3905145880; 0 cuts read");
+    damage(run: ref run, file: "uastc-rgba-mips-13x7", format: TextureFormat::Bc7RgbaUnorm, want: "5012 read, 3756 refused, 1949622152; 0 cuts read");
+    damage(run: ref run, file: "uastc-rgba-linear-4x4", format: TextureFormat::Astc4x4Unorm, want: "1874 read, 1966 refused, 2996451858; 0 cuts read");
+}
+
+fn void textureCases(ref Run run) {
+    everyFormat(run: ref run);
+    chosen(run: ref run);
+    eachLevel(run: ref run);
+    otherKinds(run: ref run);
+    refusals(run: ref run);
+    withinLimits(run: ref run);
+    ofBytes(run: ref run);
+    damaged(run: ref run);
+}

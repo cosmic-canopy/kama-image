@@ -3,7 +3,7 @@ file @compileFor(!ARCH_WASM32);
 
 import {
     std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned, std::memory::Shared,
-    image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::web::Decoding, image::web::Answering, decode,
+    image::Image, image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::web::Decoding, image::web::Answering, decode,
 };
 export { askOn };
 
@@ -11,8 +11,8 @@ export { askOn };
 type resource PngJob implements Job, Sendable {
     DynamicArray<uint8> file;
     DecodeOptions options;
-    Answering to;
-    public ctor of(DynamicArray<uint8> file, DecodeOptions options, Answering to) { this.file = give file; this.options = options; this.to = give to; }
+    Answering<Image> to;
+    public ctor of(DynamicArray<uint8> file, DecodeOptions options, Answering<Image> to) { this.file = give file; this.options = options; this.to = give to; }
     public fn void run() {
         if (this.to.wanted()) { this.to.answer(result: decode(bytes: this.file.view(), options: this.options)); }
     }

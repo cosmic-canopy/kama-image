@@ -3,13 +3,14 @@
 # program built debug and release and run natively, and built for the web, debug and release, and run under node, where
 # its fixtures are embedded. Every leg holds every fixture to libpng's answer (tests/src/expected.kama, from
 # tools/reference/run.sh). Natively, in debug and in release, the sweep then decodes every single-bit flip and every
-# truncation of every fixture libpng decodes, and every single-bit flip of every JPEG fixture, and fails on a trap
-# (tests/src/sweep.kama): in a part for each processor, side by side, which together must make every decode there is.
+# truncation of every fixture libpng decodes, every single-bit flip of every JPEG fixture, and every flip and truncation
+# of every texture fixture in every format it becomes, and fails on a trap (tests/src/sweep.kama, texturesweep.kama): in a
+# part for each processor, side by side, which together must make every decode there is.
 # tests/kama.json compiles the package and std at the release level in a debug build (debug.optimize), which keeps
 # kama's overflow traps and bounds checks. The web's check of a JPEG, as node answers with it, is held to the native
-# decoder on every one of those flips (tools/web-check.mjs). The page's cases, a JPEG decoded by its browser
-# (tests/src/page_web.kama), then run headless in every browser tools/browsers.mjs finds, debug and release: the pinned
-# Firefox and Chrome for Testing, and Edge and Chrome as installed. Last, every leg's encoded bytes for the encoder's
+# decoder on every one of those flips (tools/web-check.mjs). The page's cases, a JPEG decoded by its browser and a KTX2
+# transcoded by its workers (tests/src/page_web.kama, texturepage_web.kama), then run headless in every browser
+# tools/browsers.mjs finds, debug and release: the pinned Firefox and Chrome for Testing, and Edge and Chrome as installed. Last, every leg's encoded bytes for the encoder's
 # fixed set (tests/src/promise.kama's `encoded` lines) are held to each other's.
 #
 #   tools/test.sh
@@ -171,7 +172,7 @@ swept() {
                 else { print "image sweep: " f " " made[f] " decodes, " refused[f] " refused" }
                 seen++
             }
-            if (seen != 2) { print "FAIL the sweep (" leg "): " seen + 0 " formats swept, of 2"; bad = 1 }
+            if (seen != 3) { print "FAIL the sweep (" leg "): " seen + 0 " formats swept, of 3"; bad = 1 }
             exit bad
         }' || failed=1
 }
@@ -191,12 +192,13 @@ gateCase "a failed build shows its log's end, then is named, and the gate goes o
 
 for k in 0 1; do
     printf '%s\n' "image sweep: PNG, 3 files, $((40 + k)) decodes of 81, 7 refused, in 5 ms" \
-        "image sweep: JPEG, 2 files, 16 decodes of 32, 9 refused, in 5 ms" "image tests: 5 cases, 0 failed" > "tests/out/crafted-sweep-$k.log"
+        "image sweep: JPEG, 2 files, 16 decodes of 32, 9 refused, in 5 ms" \
+        "image sweep: KTX2, 2 files, 9 decodes of 18, 3 refused, in 5 ms" "image tests: 5 cases, 0 failed" > "tests/out/crafted-sweep-$k.log"
 done
 gateCase "a sweep whose parts make every decode is counted" "failed=0" \
     "$(failed=0; swept crafted tests/out/crafted-sweep-0.log tests/out/crafted-sweep-1.log > /dev/null; echo "failed=$failed")"
 gateCase "a sweep short of a part fails" \
-    $'FAIL the sweep (crafted): JPEG 16 decodes, of 32\nFAIL the sweep (crafted): PNG 40 decodes, of 81\nfailed=1' \
+    $'FAIL the sweep (crafted): JPEG 16 decodes, of 32\nFAIL the sweep (crafted): KTX2 9 decodes, of 18\nFAIL the sweep (crafted): PNG 40 decodes, of 81\nfailed=1' \
     "$(failed=0; swept crafted tests/out/crafted-sweep-0.log > tests/out/crafted-swept.log; sort tests/out/crafted-swept.log; echo "failed=$failed")"
 gateCase "a sweep whose part ended early fails" "FAIL the tests (sweep, crafted): image sweep: PNG, 3 files" \
     "$(failed=0; head -1 tests/out/crafted-sweep-0.log | cut -d, -f1,2 > tests/out/crafted-sweep-2.log; swept crafted tests/out/crafted-sweep-2.log | head -1)"
@@ -382,6 +384,12 @@ for mode in debug release; do
         grep -E '^(FAIL|image tests:)' "$log" || true
         counted "$log" "wasm $mode"
         legs+=("$log")
+        # KTX2's requests, which go on from an app's ticks: node has no Worker, so its one thread transcodes
+        log="tests/out/textures-node-$mode.log"
+        (cd tests && bounded node "out/wasm-$mode/imagetests.js" --textures=node) > "$log" 2>&1 || true
+        grep -E '^(FAIL|image tests:)' "$log" || true
+        builtAs "$log" "$mode" "the texture requests, node, $mode"
+        counted "$log" "the texture requests, node, $mode"
         # A release build's JS that still names emscripten's `UTF8ToString` was never run through Closure, so the leg
         # would test nothing of what a program ships (a root manifest's `"release": { "closure": false }` does that).
         if [ "$mode" = release ] && grep -q 'UTF8ToString' "tests/out/wasm-$mode/imagetests.js"; then
@@ -389,8 +397,9 @@ for mode in debug release; do
             failed=1
         fi
         if [ "$mode" = release ]; then
-            must "the release build keeps js/imageseam.js's names" \
-                node tools/closure-names.mjs js/imageseam.js tests/out/wasm-release/imagetests.js
+            for js in js/imageseam.js js/ktx2seam.js; do
+                must "the release build keeps $js's names" node tools/closure-names.mjs "$js" tests/out/wasm-release/imagetests.js
+            done
         fi
     else
         echo "skip the wasm leg, $mode: no emcc or node on PATH"
@@ -414,8 +423,9 @@ else
     echo "skip the web's check beside the native decoder: a debug leg did not build or was skipped"
 fi
 
-# The page's cases: a JPEG decoded by its browser. Each browser runs a debug build, then a release build, each held to the
-# build its program says it is and to its count.
+# The page's cases: a JPEG decoded by its browser (`--page`), then a KTX2 transcoded by the page's own workers
+# (`--textures`, which fails in a browser with no Worker). Each browser runs a debug build, then a release build, each held
+# to the build its program says it is and to its count.
 step "the page's cases, in every headless browser present"
 browserLegs
 [ -z "$browsers" ] || while IFS= read -r browser; do
@@ -424,12 +434,15 @@ browserLegs
     while IFS= read -r f; do [ -n "$f" ] && flags+=("$f"); done < <(node tools/browsers.mjs flags "$browser" | tr -d '\r')
     for mode in debug release; do
         flag=; [ "$mode" = release ] && flag=--release
-        log="tests/out/page-$name-$mode.log"
-        echo "-- $browser, $mode"
-        logged "the page's cases, $name, $mode" "$log" bounded env KAMA_BROWSER="$browser" "$KAMA" run tests/kama.json $flag \
-            --target WASM --headless ${flags[@]+"${flags[@]}"} -- --page < /dev/null
-        builtAs "$log" "$mode" "the page's cases, $name, $mode"
-        counted "$log" "the page's cases, $name, $mode"
+        for what in page textures; do
+            log="tests/out/$what-$name-$mode.log"
+            leg="the $what cases, $name, $mode"
+            echo "-- $browser, $mode, $what"
+            logged "$leg" "$log" bounded env KAMA_BROWSER="$browser" "$KAMA" run tests/kama.json $flag \
+                --target WASM --headless ${flags[@]+"${flags[@]}"} -- "--$what" < /dev/null
+            builtAs "$log" "$mode" "$leg"
+            counted "$log" "$leg"
+        done
     done
 done <<< "$browsers"
 

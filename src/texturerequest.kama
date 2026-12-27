@@ -1,0 +1,63 @@
+// A texture on its way (AGENTS.image.md § Decided, 5, 10 and 12), a `DecodeRequest` for blocks: a program asks
+// `image::ktx2` for a request, then polls it once a frame where it loads its assets:
+//
+//   TextureRequest r = image::ktx2::request(bytes: file.view(), options: options);
+//   TextureStatus s = r.poll();
+//   match (give s) { case Ready(texture: t): …; case Failed(error: e): …; case Pending: { } }
+//
+// Natively the file is transcoded when it is asked for and the request answers at its first poll, or once a worker has
+// run it (`requestOn`). On the web a Web Worker transcodes it, and the request answers a frame or more later. The bytes
+// are read only while the request is asked for, on every leg, so the file may be dropped at once.
+
+import { std::memory::replace, TextureData, ImageError, ImageErrorKind, image::web::Texturing };
+
+export { TextureRequest, TextureStatus };
+
+type enum TextureStatus { Pending, Ready(TextureData texture), Failed(ImageError error) }
+
+type resource TextureRequest {
+    Optional<TextureData> made = Optional::None;
+    Optional<ImageError> refusal = Optional::None;
+    Optional<Texturing> texturing = Optional::None;
+
+    // A request answered as it is made: natively, every request, and on the web one whose file is refused before any of
+    // it is transcoded.
+    ctor answered(Result<TextureData, ImageError> result) { this.settle(result: give result); }
+    // One a worker is answering. Dropped, it gives up the texture, made or not, and a job no worker has begun.
+    ctor asked(Texturing texturing) { this.texturing = Optional::Some(value: give texturing); }
+    friend image::ktx2::ask[answered, asked];
+    friend image::ktx2::askOn[answered, asked];
+
+    fn void settle(Result<TextureData, ImageError> result) {
+        match (give result) {
+            case Ok(value: t): { this.made = Optional::Some(value: give t); }
+            case Err(error: e): { this.refusal = Optional::Some(value: e); }
+        };
+    }
+
+    // Pending until the transcode has answered; then Ready once, handing the texture over, or Failed with what refused the
+    // file, at this poll and every one after it. A poll after Ready is Failed with `Taken`.
+    public fn TextureStatus poll() {
+        Optional<Result<TextureData, ImageError>> answer = Optional::None;
+        match (this.texturing) {
+            case Some(value: t): {
+                answer = t.answer();
+                if (answer.isNone()) { return TextureStatus::Pending; }
+            }
+            case None: { }
+        };
+        match (give answer) {
+            case Some(value: r): { this.texturing = Optional::None; this.settle(result: give r); }
+            case None: { }
+        };
+        match (this.refusal) {
+            case Some(value: e): { return TextureStatus::Failed(error: e); }
+            case None: { }
+        };
+        Optional<TextureData> texture = replace(place: ref this.made, with: Optional::None);
+        return match (give texture) {
+            case Some(value: t): TextureStatus::Ready(texture: give t);
+            case None: TextureStatus::Failed(error: ImageError.make(kind: ImageErrorKind::Taken, at: -1, chunk: 0));
+        };
+    }
+}

@@ -17,7 +17,7 @@ import {
     image::png::decode,
     Table, fillExpected, strictCases, colourCases, convertCases, partialCases, sweep, jpegSweep, fillExpectedJpeg, encodeCases, encodeColourCases, promiseCases,
     writeEncoded, pngHeaderCases, infoCases, jpegHeaderCases, jpegDecodeCases, printCuts, printFlips, webpHeaderCases, ktx2HeaderCases,
-    pageCases, workerCases,
+    pageCases, workerCases, textureCases, texturePageCases, textureRequestCases, textureThreadCases, textureSweep,
 };
 
 export { Run, formatName, alphaName, intentNumber, mdcvCrc };
@@ -271,6 +271,12 @@ fn uint8 main() {
         println(s: "build: ${built}");
         return pageCases(run: give run);
     }
+    if (named(flag: "--textures") || named(flag: "--textures=node")) {
+        // KTX2's requests on the web, the same way: by a page's workers, or under node by its one thread
+        string built = buildKind();
+        println(s: "build: ${built}");
+        return texturePageCases(run: give run, page: named(flag: "--textures"));
+    }
     isize parts = partOf(flag: "--sweep", last: true);
     if (parts > 0) {
         isize part = partOf(flag: "--sweep", last: false);
@@ -280,6 +286,7 @@ fn uint8 main() {
         Table j = Table.make();
         fillExpectedJpeg(t: ref j);
         jpegSweep(run: ref run, t: j, part: part, parts: parts);
+        textureSweep(run: ref run, part: part, parts: parts);
         int32 swept = run.count();
         int32 lost = run.failures();
         println(s: "image tests: ${swept} cases, ${lost} failed");
@@ -303,6 +310,7 @@ fn uint8 main() {
         }
         return 0;
     }
+    textureThreadCases(run: ref run);    // first, so its threads meet the transcoder before this one has
     fixtures(run: ref run);
     strictCases(run: ref run);
     colourCases(run: ref run);
@@ -318,6 +326,8 @@ fn uint8 main() {
     workerCases(run: ref run);
     webpHeaderCases(run: ref run);
     ktx2HeaderCases(run: ref run);
+    textureCases(run: ref run);
+    textureRequestCases(run: ref run);
     int32 n = run.count();
     int32 f = run.failures();
     println(s: "image tests: ${n} cases, ${f} failed");

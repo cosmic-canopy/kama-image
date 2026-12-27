@@ -1,0 +1,10 @@
+file @compileFor(!ARCH_WASM32);
+// The texture requests' page cases are the web's alone (texturepage_web.kama).
+
+import { core::println, Run };
+export { texturePageCases };
+
+fn uint8 texturePageCases(Run run, bool page) {
+    println(s: "image tests: --textures is the web build's");
+    return 1;
+}

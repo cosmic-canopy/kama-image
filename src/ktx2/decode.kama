@@ -1,0 +1,25 @@
+// image::ktx2's decode (IMG-5; AGENTS.image.md § Decided, 8 and 11): a KTX2 transcoded to a format the device takes, on
+// the thread that calls.
+//
+//   TextureOptions options = TextureOptions.defaults();
+//   options.bc = true;                                  // what the device was given
+//   Result<TextureData, ImageError> r = decode(bytes: file.view(), options: options);
+//
+// A page holds its frame for as long as it takes, up to 160 ms for a 2048 by 2048 texture, so a page asks for one
+// instead (request.kama).
+
+import {
+    std::collections::ConstView,
+    image::ImageError, image::TextureData, image::TextureOptions,
+    image::ktx2::detail::Plan, image::ktx2::detail::plan, image::ktx2::detail::transcode,
+};
+
+export { decode };
+
+fn Result<TextureData, ImageError> decode(ConstView<uint8> bytes, const ref TextureOptions options) {
+    Result<Plan, ImageError> planned = plan(bytes: bytes, options: options, away: false);
+    return match (give planned) {
+        case Err(error: e): Result::Err(error: e);
+        case Ok(value: p): transcode(bytes: bytes, plan: p);
+    };
+}

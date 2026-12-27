@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Writes tests/fixtures/ktx2/textures/*.ktx2, glTF's two kinds of texture as Khronos' `ktx create` encodes them, and
+# tests/src/expected_textures.kama, what each is transcoded to in every format this package would choose for it. The answer
+# is Basis Universal's own KTX2 reader's (expected-textures.cpp), which this package does not build, at the commit
+# tools/vendor-basisu.sh vendors and unpatched; and it is held here to libktx's (expected-textures-libktx.c), whose reader
+# and whose copy of the transcoder are its own. Where the two differ this script fails, naming each file, but for UASTC
+# under zlib, which libktx reads and neither Basis Universal's reader nor this package does. Run on purpose, never by the
+# gate: its output is committed. Needs node, a C and a C++ compiler, and:
+#
+#   KTX_SOFTWARE=<its checkout> KTX_BUILD=<its build folder> BASISU=<a checkout at the vendored commit> \
+#     tools/reference/ktx2-textures.sh
+#
+# KTX-Software built as tools/reference/ktx2-real.sh describes.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+: "${KTX_SOFTWARE:?the KTX-Software checkout}" "${KTX_BUILD:?its build folder}" "${BASISU:?a checkout of basis_universal}"
+sha="$(sed -n 's/^SHA=//p' tools/vendor-basisu.sh)"
+[ "$(git -C "$BASISU" rev-parse HEAD)" = "$sha" ] || { echo "ktx2-textures: $BASISU is not at $sha" >&2; exit 1; }
+KTX="$KTX_BUILD/Release/ktx"
+out=tests/fixtures/ktx2/textures
+rm -rf "$out"
+mkdir -p "$out" out/reference
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# `make <name> <channels> <width> <height> <ktx create's options...>`
+make() {
+    local name="$1" channels="$2" w="$3" h="$4"; shift 4
+    local format; case "$channels" in 1) format=R8 ;; 2) format=R8G8 ;; 3) format=R8G8B8 ;; 4) format=R8G8B8A8 ;; esac
+    local space=SRGB; case "$name" in *linear*) space=UNORM ;; esac
+    node tools/reference/texture-pictures.mjs "$tmp/$name.raw" "$w" "$h" "$channels"
+    "$KTX" create --testrun --raw --width "$w" --height "$h" --format "${format}_$space" "$@" "$tmp/$name.raw" "$out/$name.ktx2"
+}
+# `chain <name> <channels> <width> <height> <levels> <ktx create's options...>`: with mip levels, one picture each
+chain() {
+    local name="$1" channels="$2" w="$3" h="$4" levels="$5"; shift 5
+    local format; case "$channels" in 1) format=R8 ;; 2) format=R8G8 ;; 3) format=R8G8B8 ;; 4) format=R8G8B8A8 ;; esac
+    local space=SRGB; case "$name" in *linear*) space=UNORM ;; esac
+    local inputs=() l lw lh
+    for ((l = 0; l < levels; l++)); do
+        lw=$((w >> l)); lh=$((h >> l)); [ "$lw" -gt 0 ] || lw=1; [ "$lh" -gt 0 ] || lh=1
+        node tools/reference/texture-pictures.mjs "$tmp/$name.$l.raw" "$lw" "$lh" "$channels" $((l + 1))
+        inputs+=("$tmp/$name.$l.raw")
+    done
+    "$KTX" create --testrun --raw --width "$w" --height "$h" --levels "$levels" --format "${format}_$space" "$@" "${inputs[@]}" "$out/$name.ktx2"
+}
+lz=(--encode basis-lz)
+uastc=(--encode uastc)
+make  etc1s-rgb-64x64             3 64 64 "${lz[@]}"
+make  etc1s-rgba-64x64            4 64 64 "${lz[@]}"
+make  etc1s-r-linear-16x16        1 16 16 "${lz[@]}"
+make  etc1s-rg-linear-16x16       2 16 16 "${lz[@]}"
+make  etc1s-rgb-1x1               3  1  1 "${lz[@]}"
+make  etc1s-rgba-33x29            4 33 29 "${lz[@]}"
+make  etc1s-rgb-linear-4x4        3  4  4 "${lz[@]}"
+chain etc1s-rgb-mips-36x20        3 36 20 6 "${lz[@]}"
+chain etc1s-rgba-mips-32x32       4 32 32 6 "${lz[@]}"
+chain etc1s-rgba-mips-13x7        4 13  7 4 "${lz[@]}"
+make  uastc-rgb-64x64             3 64 64 "${uastc[@]}"
+make  uastc-rgba-64x64            4 64 64 "${uastc[@]}" --zstd 5
+make  uastc-r-linear-16x16        1 16 16 "${uastc[@]}"
+make  uastc-rg-linear-16x16       2 16 16 "${uastc[@]}" --zstd 5
+make  uastc-rgba-1x1              4  1  1 "${uastc[@]}"
+make  uastc-rgb-33x29             3 33 29 "${uastc[@]}" --zstd 5
+make  uastc-rgba-linear-4x4       4  4  4 "${uastc[@]}"
+chain uastc-rgba-mips-36x20       4 36 20 6 "${uastc[@]}"
+chain uastc-rgb-mips-32x32        3 32 32 6 "${uastc[@]}" --zstd 5
+chain uastc-rgba-mips-13x7        4 13  7 4 "${uastc[@]}" --zstd 5
+make  uastc-rgba-zlib-16x16       4 16 16 "${uastc[@]}" --zlib 5
+node tools/reference/craft-textures.mjs "$out/etc1s-rgb-64x64.ktx2" "$out/etc1s-one-long-code.ktx2"
+
+"${CXX:-c++}" -std=c++17 -O1 -w -fno-strict-aliasing -I"$BASISU" -o out/reference/expected-textures tools/reference/expected-textures.cpp \
+    "$BASISU/transcoder/basisu_transcoder.cpp" "$BASISU/zstd/zstddeclib.c" ${LDFLAGS:-} &
+"${CC:-cc}" -O2 -o out/reference/expected-textures-libktx tools/reference/expected-textures-libktx.c -I"$KTX_SOFTWARE/lib/include" \
+    -I"$KTX_SOFTWARE/external/dfdutils" "$KTX_BUILD/lib/libktx.a" ${LDFLAGS:-} -lstdc++ -lm -lpthread
+wait $!
+files=("$out"/*.ktx2)
+out/reference/expected-textures "${files[@]}" > out/reference/textures.txt
+out/reference/expected-textures-libktx "${files[@]}" > out/reference/textures-libktx.txt
+{
+    echo "// Generated by tools/reference/ktx2-textures.sh from Basis Universal $sha: do not edit. What each"
+    echo "// texture fixture is in each format: its size, its levels, whether it has alpha, and the CRC-32 of its levels' bytes."
+    echo "import { TextureTable, image::TextureFormat };"
+    echo
+    echo "export { fillExpectedTextures };"
+    echo
+    echo "fn void fillExpectedTextures(ref TextureTable t) {"
+    while read -r name format w h levels alpha sum; do
+        [ -n "$sum" ] || continue    # refused or failed
+        [ "$alpha" = 1 ] && alpha=true || alpha=false
+        echo "    t.add(name: \"$name\", format: TextureFormat::$format, width: $w, height: $h, levels: $levels, alpha: $alpha, crc: ${sum}ui32);"
+    done < out/reference/textures.txt
+    echo "}"
+} > tests/src/expected_textures.kama
+# the crafted file's level predicts its first block from one that is not there, so each reader refuses it
+echo "wrote $(ls "$out" | wc -l) files, $(du -cb "$out"/* | tail -1 | cut -f1) bytes, and $(grep -c 't.add(' tests/src/expected_textures.kama) rows"
+grep -E ' (refused|failed)' out/reference/textures.txt out/reference/textures-libktx.txt || true
+# the two references, compared on every column both print
+if ! diff <(awk 'NF==7{print $1,$2,$3,$4,$5,$7}' out/reference/textures.txt) <(grep -vE -- '-zlib-|one-long-code' out/reference/textures-libktx.txt); then
+    echo "ktx2-textures: libktx's answers differ from Basis Universal's (above)" >&2
+    exit 1
+fi

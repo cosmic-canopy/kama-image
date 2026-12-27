@@ -2,6 +2,7 @@ file @compileFor(ARCH_WASM32);
 // No thread runs a decode on the web (threads_native.kama).
 
 import { Run };
-export { threadCases };
+export { threadCases, textureThreadCases };
 
 fn void threadCases(ref Run run) { }
+fn void textureThreadCases(ref Run run) { }

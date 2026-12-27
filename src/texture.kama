@@ -1,0 +1,155 @@
+// A texture as a GPU takes it (AGENTS.image.md § Decided, 11): blocks of a compressed format, or texels, with the mip
+// levels, depth, array layers and faces a file holds. An `Image` is pixels, and nothing here can be read as one, so code
+// that needs pixels is never handed blocks.
+//
+//   borrow t.bytes() as b {
+//       for (isize i = 0; i < t.levels(); i = i + 1) {
+//           ConstView<uint8> level = b.slice(from: t.levelStart(level: i), count: t.levelBytes(level: i));
+//           …                                       // `rowBytes(level: i)` a row of blocks, `rows(level: i)` rows
+//       }
+//   }
+
+import { std::collections::FixedArray, std::collections::ConstView, ImageError, ImageErrorKind, AlphaMode, ColorSpace, DecodeLimits };
+
+export { TextureData, TextureFormat, TextureOptions };
+
+// The formats a texture is held in, each named as the WebGPU format it uploads to, whose sRGB variant is the program's to
+// ask for: `TextureData.colorSpace()` says what the file is.
+@nonExhaustive
+type enum TextureFormat implements Sendable {
+    Rgba8Unorm,
+    Bc7RgbaUnorm,
+    Etc2Rgb8Unorm, Etc2Rgba8Unorm,
+    Astc4x4Unorm;
+
+    // A block's width and height in texels: 1 where a format has no blocks, whose every texel is one.
+    public const fn isize blockWidth() { return this == TextureFormat::Rgba8Unorm ? 1 : 4; }
+    public const fn isize blockHeight() { return this == TextureFormat::Rgba8Unorm ? 1 : 4; }
+    public const fn isize blockBytes() {
+        return match (this) {
+            case Rgba8Unorm: 4;
+            case Bc7RgbaUnorm: 16;
+            case Etc2Rgb8Unorm: 8; case Etc2Rgba8Unorm: 16;
+            case Astc4x4Unorm: 16;
+        };
+    }
+}
+
+// What a texture's decode is given besides the bytes: the compressed formats the device takes, each a feature of WebGPU's
+// (texture-compression-bc, -etc2, -astc), and the limits a stranger's file is held to. With none of the three a file
+// decodes to `Rgba8Unorm`, which every device takes and which is 4 to 8 times the size.
+type value TextureOptions implements Sendable {
+    public bool bc = false;
+    public bool etc2 = false;
+    public bool astc = false;
+    public DecodeLimits limits = DecodeLimits.defaults();
+
+    public ctor defaults() { }
+}
+
+// `a` × `b`, or -1 where it is past `most`; neither is below 0, and -1 stays -1.
+fn isize times(isize a, isize b, isize most) {
+    if (a < 0 || b < 0) { return -1; }
+    if (b > 0 && a > most / b) { return -1; }
+    return a * b;
+}
+
+fn isize halved(isize size, isize level) {
+    isize v = size >> level;
+    return v < 1 ? 1 : v;
+}
+
+fn isize blocks(isize texels, isize side) { return texels / side + (texels % side == 0 ? 0 : 1); }
+
+type resource TextureData implements Sendable, BytesViewable<ConstView<uint8>> {
+    TextureFormat fmt;
+    isize w;
+    isize h;
+    isize d;
+    isize layerCount;
+    isize faceCount;
+    isize levelCount;
+    AlphaMode alphaMode;
+    ColorSpace space;
+    FixedArray<uint8> data;
+
+    ctor held(TextureFormat format, isize width, isize height, isize depth, isize layers, isize faces, isize levels, AlphaMode alpha,
+              ColorSpace colorSpace, FixedArray<uint8> bytes) {
+        this.fmt = format;
+        this.w = width;
+        this.h = height;
+        this.d = depth;
+        this.layerCount = layers;
+        this.faceCount = faces;
+        this.levelCount = levels;
+        this.alphaMode = alpha;
+        this.space = colorSpace;
+        this.data = give bytes;
+    }
+
+    // A texture of `bytes`, which holds its levels one after another from the largest, each level its layers in turn,
+    // each layer its faces (6 for a cube map, else 1), each face its slices of depth, and each slice its rows of blocks
+    // from the top. A 2D texture has a `depth`, `layers` and `faces` of 1. Refused as `Samples` where `bytes` is not
+    // exactly that size, or where no texture is: a size below 1, faces but 1 and 6, a cube map that is deep or not
+    // square, an array of 3D textures, or more levels than the size halves to.
+    public ctor Result<TextureData, ImageError> fromBytes(TextureFormat format, isize width, isize height, isize depth, isize layers,
+                                                          isize faces, isize levels, AlphaMode alpha, ColorSpace colorSpace,
+                                                          FixedArray<uint8> bytes) {
+        ImageError no = ImageError.make(kind: ImageErrorKind::Samples, at: -1, chunk: 0);
+        if (width < 1 || height < 1 || depth < 1 || layers < 1 || levels < 1) { return Result::Err(error: no); }
+        if (faces != 1 && (faces != 6 || depth != 1 || width != height)) { return Result::Err(error: no); }
+        if (depth > 1 && layers > 1) { return Result::Err(error: no); }
+        isize widest = width > height ? width : height;
+        if (depth > widest) { widest = depth; }
+        isize most = 1;
+        while (widest > 1) { widest = widest >> 1; most = most + 1; }
+        if (levels > most) { return Result::Err(error: no); }
+        isize left = bytes.length();
+        for (isize i = 0; i < levels; i = i + 1) {
+            isize size = times(a: blocks(texels: halved(size: width, level: i), side: format.blockWidth()), b: format.blockBytes(), most: left);
+            size = times(a: size, b: blocks(texels: halved(size: height, level: i), side: format.blockHeight()), most: left);
+            size = times(a: size, b: halved(size: depth, level: i), most: left);
+            size = times(a: times(a: size, b: layers, most: left), b: faces, most: left);
+            if (size < 0) { return Result::Err(error: no); }
+            left = left - size;
+        }
+        if (left != 0) { return Result::Err(error: no); }
+        return Result::Ok(value: TextureData.held(format: format, width: width, height: height, depth: depth, layers: layers, faces: faces,
+                                                  levels: levels, alpha: alpha, colorSpace: colorSpace, bytes: give bytes));
+    }
+
+    public const fn TextureFormat format() { return this.fmt; }
+    // The size of level 0, in texels.
+    public const fn isize width() { return this.w; }
+    public const fn isize height() { return this.h; }
+    public const fn isize depth() { return this.d; }
+    // Its array layers, each 6 faces of a cube map or 1.
+    public const fn isize layers() { return this.layerCount; }
+    public const fn isize faces() { return this.faceCount; }
+    public const fn isize levels() { return this.levelCount; }
+    // `Opaque` where its format's fourth channel holds nothing of the file's.
+    public const fn AlphaMode alpha() { return this.alphaMode; }
+    public const fn ColorSpace colorSpace() { return this.space; }
+
+    // Level `level`'s size in texels, each side half the level before's, rounded down, and at least 1.
+    public const fn isize levelWidth(isize level) { return halved(size: this.w, level: level); }
+    public const fn isize levelHeight(isize level) { return halved(size: this.h, level: level); }
+    public const fn isize levelDepth(isize level) { return halved(size: this.d, level: level); }
+    // The bytes of one of its rows of blocks, and the rows of blocks one of its slices has.
+    public const fn isize rowBytes(isize level) {
+        return blocks(texels: this.levelWidth(level: level), side: this.fmt.blockWidth()) * this.fmt.blockBytes();
+    }
+    public const fn isize rows(isize level) { return blocks(texels: this.levelHeight(level: level), side: this.fmt.blockHeight()); }
+    // Where level `level` starts in `bytes()`, and how many bytes it is: every layer's, face's and slice's of it.
+    public const fn isize levelStart(isize level) {
+        isize at = 0;
+        for (isize i = 0; i < level; i = i + 1) { at = at + this.levelBytes(level: i); }
+        return at;
+    }
+    public const fn isize levelBytes(isize level) {
+        return this.rowBytes(level: level) * this.rows(level: level) * this.levelDepth(level: level) * this.layerCount * this.faceCount;
+    }
+
+    // Its levels' bytes, laid out as `fromBytes` takes them.
+    public const fn ConstView<uint8> bytes() { return this.data.view(); }
+}

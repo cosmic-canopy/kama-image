@@ -1,0 +1,223 @@
+// What a KTX2's decode does, settled before any of it is done: the file's own claims checked, the format it becomes, and
+// where each level is and goes, as the transcoder takes them (csrc/basisseam.h). So whichever thread runs it, a page's
+// worker among them, reads nothing the plan did not place inside the file and writes nothing outside its texture.
+//
+// A file is one of glTF's two kinds, flat (AGENTS.image.md § Decided, 11): ETC1S under BasisLZ, or UASTC stored as it is
+// or under Zstandard, two-dimensional, with no layers and one face. Its supercompression global data is BasisLZ's: a
+// header of 20 bytes, 20 for each level (its flags, then the offset and length of its colour slice and of its alpha slice),
+// and the codebooks the levels share, its endpoints, its selectors and its tables.
+
+import {
+    std::collections::ConstView, std::collections::FixedArray,
+    image::ImageError, image::ImageErrorKind, image::ColorSpace, image::AlphaMode,
+    image::TextureData, image::TextureFormat, image::TextureOptions,
+    image::ktx2::Ktx2Header, image::ktx2::Ktx2Supercompression, image::ktx2::readHeader,
+    fault, le16, le32, le64,
+};
+
+export { Plan, plan, PlanSteps };
+
+// `a` × `b`, neither below 0, or -1 where it is past `most`; -1 stays -1.
+fn int64 times(int64 a, int64 b, int64 most) {
+    if (a < 0 || (b > 0 && a > most / b)) { return -1; }
+    return a * b;
+}
+
+// A window on a plan's numbers.
+@viewable type contract PlanSteps for resource { const fn ConstView<int64> steps(); }
+
+type resource Plan implements PlanSteps {
+    FixedArray<int64> numbers;
+    TextureFormat into;
+    isize w;
+    isize h;
+    isize levelCount;
+    isize total;
+    AlphaMode alphaMode;
+    ColorSpace space;
+    int64 books;            // where the codebooks are, for a refusal
+
+    ctor of(TextureFormat format, isize width, isize height, isize levels, AlphaMode alpha, ColorSpace colorSpace) {
+        this.numbers = FixedArray.make(size: 16 + 8 * levels);
+        this.into = format;
+        this.w = width;
+        this.h = height;
+        this.levelCount = levels;
+        this.total = 0;
+        this.alphaMode = alpha;
+        this.space = colorSpace;
+        this.books = -1;
+    }
+    friend plan[of, numbers, total, books];
+
+    // The numbers basisseam_transcode takes, and the bytes it writes.
+    public const fn ConstView<int64> steps() { return this.numbers.view(); }
+    public const fn isize bytes() { return this.total; }
+
+    // What the transcoder made of it: `texture`, `bytes()` long, where `code` is 0, else why not. A level or the codebooks
+    // it could not read are `Data` where they start, and no memory for it `Limit`, at the file's size.
+    public const fn Result<TextureData, ImageError> made(int32 code, FixedArray<uint8> texture) {
+        if (code == 0) {
+            return TextureData.fromBytes(format: this.into, width: this.w, height: this.h, depth: 1, layers: 1, faces: 1,
+                                         levels: this.levelCount, alpha: this.alphaMode, colorSpace: this.space, bytes: give texture);
+        }
+        if (code == 1) { return Result::Err(error: fault(kind: ImageErrorKind::Limit, at: 20)); }
+        isize level = cast<isize>(code) - 16;
+        bool one = level >= 0 && level < this.levelCount;
+        return Result::Err(error: fault(kind: ImageErrorKind::Data, at: one ? this.numbers[16 + 8 * level + 2] : this.books));
+    }
+}
+
+// The format a file becomes (AGENTS.image.md § Decided, 11), Khronos' KTX Developer Guide's order: UASTC is ASTC, else BC7;
+// ETC1S is ETC2, else BC7; and RGBA8 where the device takes neither, or no compressed texture can be this size.
+fn TextureFormat target(bool uastc, bool alpha, isize width, isize height, const ref TextureOptions options) {
+    if (width % 4 != 0 || height % 4 != 0) { return TextureFormat::Rgba8Unorm; }
+    if (uastc && options.astc) { return TextureFormat::Astc4x4Unorm; }
+    if (!uastc && options.etc2) { return alpha ? TextureFormat::Etc2Rgba8Unorm : TextureFormat::Etc2Rgb8Unorm; }
+    return options.bc ? TextureFormat::Bc7RgbaUnorm : TextureFormat::Rgba8Unorm;
+}
+
+fn int64 numberOf(TextureFormat format) {
+    return match (format) {
+        case Astc4x4Unorm: 1; case Bc7RgbaUnorm: 2; case Etc2Rgb8Unorm: 3; case Etc2Rgba8Unorm: 4; case _: 0;
+    };
+}
+
+// The plan of the KTX2 in `bytes`, for a decode with `options` on this thread or, with `away`, in a page's worker, which
+// makes the texture in its own memory and hands it over in a buffer the page copies: the file is held once more, and the
+// texture three times.
+fn Result<Plan, ImageError> plan(ConstView<uint8> bytes, const ref TextureOptions options, bool away) {
+    Result<Ktx2Header, ImageError> read = readHeader(bytes: bytes);
+    Ktx2Header head = match (read) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
+    ImageErrorKind no = ImageErrorKind::Unsupported;
+    if (head.vkFormat() != 0) { return Result::Err(error: fault(kind: no, at: 12)); }
+    if (head.height() == 0) { return Result::Err(error: fault(kind: no, at: 24)); }
+    if (head.depth() != 0) { return Result::Err(error: fault(kind: no, at: 28)); }
+    if (head.layers() != 0) { return Result::Err(error: fault(kind: no, at: 32)); }
+    if (head.faces() != 1) { return Result::Err(error: fault(kind: no, at: 36)); }
+    int64 dfd = le32(b: bytes, at: 48);
+    isize block = cast<isize>(dfd) + 4;
+    bool uastc = head.colorModel() == 166;
+    if (!uastc && head.colorModel() != 163) { return Result::Err(error: fault(kind: no, at: dfd + 12)); }
+    Ktx2Supercompression scheme = head.supercompression();
+    bool zstd = scheme == Ktx2Supercompression::Zstd;
+    if (uastc ? !zstd && scheme != Ktx2Supercompression::None : scheme != Ktx2Supercompression::BasisLz) {
+        return Result::Err(error: fault(kind: no, at: 44));
+    }
+    // Whether the fourth channel holds the file's: UASTC's RGBA or RRRG; ETC1S's second slice, AAA or GGG, and no other.
+    int64 first = cast<int64>(bytes[block + 27]) & 15;
+    bool alpha = uastc && (first == 3 || first == 5);
+    if (!uastc && le16(b: bytes, at: block + 6) == 56) {
+        int64 second = cast<int64>(bytes[block + 43]) & 15;
+        if (second != 15 && second != 4) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(block) + 43)); }
+        alpha = true;
+    }
+
+    isize levels = head.levels() == 0 ? 1 : head.levels();
+    TextureFormat format = target(uastc: uastc, alpha: alpha, width: head.width(), height: head.height(), options: options);
+    AlphaMode mode = !alpha ? AlphaMode::Opaque : (head.premultipliedAlpha() ? AlphaMode::Premultiplied : AlphaMode::Straight);
+    Plan p = Plan.of(format: format, width: head.width(), height: head.height(), levels: levels, alpha: mode, colorSpace: head.colorSpace());
+    p.numbers[0] = numberOf(format: format);
+    p.numbers[1] = uastc ? 1 : 0;
+    p.numbers[2] = alpha ? 1 : 0;
+    p.numbers[3] = cast<int64>(levels);
+
+    // The levels' sizes, each and in all within the limit before any is multiplied out, and each at most what the
+    // transcoder counts by, 2 GiB.
+    ImageError large = fault(kind: ImageErrorKind::Limit, at: 20);
+    int64 most = options.limits.maxBytes < 0 ? 0 : options.limits.maxBytes;
+    int64 each = most < 2147483647 ? most : 2147483647;
+    int64 held = away ? 3 : 1;
+    int64 out = 0;
+    int64 blocks0 = 0;
+    for (isize i = 0; i < levels; i = i + 1) {
+        int64 wide = cast<int64>(head.width()) >> cast<int64>(i);
+        int64 high = cast<int64>(head.height()) >> cast<int64>(i);
+        if (wide < 1) { wide = 1; }
+        if (high < 1) { high = 1; }
+        int64 across = (wide + 3) / 4;
+        int64 blocks = times(a: across, b: (high + 3) / 4, most: each / 16);
+        int64 size = format == TextureFormat::Rgba8Unorm ? times(a: times(a: wide, b: high, most: each), b: 4, most: each)
+                                                         : times(a: blocks, b: cast<int64>(format.blockBytes()), most: each);
+        if (blocks < 0 || size < 0) { return Result::Err(error: large); }
+        if (i == 0) { blocks0 = blocks; }
+        isize at = 16 + 8 * i;
+        p.numbers[at] = wide;
+        p.numbers[at + 1] = high;
+        p.numbers[at + 7] = out;
+        out = out + size;
+        if (out > most / held) { return Result::Err(error: large); }
+        // UASTC's blocks are 16 bytes, so a level says its own size
+        isize index = 80 + 24 * i;
+        p.numbers[at + 2] = cast<int64>(le64(b: bytes, at: index));
+        p.numbers[at + 3] = cast<int64>(le64(b: bytes, at: index + 8));
+        if (uastc) {
+            if (le64(b: bytes, at: index + 16) != cast<uint64>(blocks * 16)) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(index) + 16));
+            }
+            p.numbers[at + 4] = zstd ? blocks * 16 : 0;
+        }
+    }
+    // What is held beside the texture: UASTC's largest level with Zstandard's undone; for ETC1S its codebooks, 8 bytes an
+    // endpoint and 11 a selector, and 8 for each block of a row; and the worker's copy of the file. The transcoder's working
+    // tables are not counted: a Huffman table has at most 16,383 symbols and Zstandard's context one size, so they are under
+    // 400 KB for any file (measured: 100 KB under Zstandard, 150 KB for ETC1S).
+    int64 beside = away ? cast<int64>(bytes.length()) : 0;
+    if (zstd) { p.numbers[4] = blocks0 * 16; beside = beside + blocks0 * 16; }
+
+    if (!uastc) {
+        int64 sgd = cast<int64>(le64(b: bytes, at: 64));
+        int64 sgdSize = cast<int64>(le64(b: bytes, at: 72));
+        int64 count = cast<int64>(levels);
+        if (sgdSize < 20) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 72)); }
+        isize at = cast<isize>(sgd);
+        int64 endpoints = le16(b: bytes, at: at);
+        int64 selectors = le16(b: bytes, at: at + 2);
+        int64 endpointBytes = le32(b: bytes, at: at + 4);
+        int64 selectorBytes = le32(b: bytes, at: at + 8);
+        int64 tableBytes = le32(b: bytes, at: at + 12);
+        int64 extended = le32(b: bytes, at: at + 16);
+        if (endpoints == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: sgd)); }
+        if (selectors == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: sgd + 2)); }
+        if (endpointBytes == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: sgd + 4)); }
+        if (selectorBytes == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: sgd + 8)); }
+        if (tableBytes == 0) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: sgd + 12)); }
+        if (20 + 20 * count + endpointBytes + selectorBytes + tableBytes + extended > sgdSize) {
+            return Result::Err(error: fault(kind: ImageErrorKind::Header, at: 72));
+        }
+        p.books = sgd + 20 + 20 * count;
+        p.numbers[5] = p.books;
+        p.numbers[6] = endpointBytes;
+        p.numbers[7] = endpoints;
+        p.numbers[8] = p.books + endpointBytes;
+        p.numbers[9] = selectorBytes;
+        p.numbers[10] = selectors;
+        p.numbers[11] = p.books + endpointBytes + selectorBytes;
+        p.numbers[12] = tableBytes;
+        beside = beside + 8 * ((cast<int64>(head.width()) + 3) / 4) + 8 * endpoints + 11 * selectors;
+        // each slice within its own level: there, not at its start for an alpha slice, which is the colour's, and not past its end
+        for (isize i = 0; i < levels; i = i + 1) {
+            isize slice = at + 20 + 20 * i;
+            isize step = 16 + 8 * i;
+            int64 level = p.numbers[step + 2];
+            int64 size = p.numbers[step + 3];
+            int64 from = le32(b: bytes, at: slice + 4);
+            int64 length = le32(b: bytes, at: slice + 8);
+            if (length == 0 || from + length > size) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(slice) + 4)); }
+            p.numbers[step + 2] = level + from;
+            p.numbers[step + 3] = length;
+            if (!alpha) { continue; }
+            from = le32(b: bytes, at: slice + 12);
+            length = le32(b: bytes, at: slice + 16);
+            if (from == 0 || length == 0 || from + length > size) {
+                return Result::Err(error: fault(kind: ImageErrorKind::Header, at: cast<int64>(slice) + 12));
+            }
+            p.numbers[step + 5] = level + from;
+            p.numbers[step + 6] = length;
+        }
+    }
+    if (beside > most || out > (most - beside) / held) { return Result::Err(error: large); }
+    Optional<isize> total = try cast<isize>(out);
+    match (total) { case Some(value: v): { p.total = v; } case None: { return Result::Err(error: large); } };
+    return Result::Ok(value: give p);
+}

@@ -1,0 +1,74 @@
+// KTX2's requests natively, and under node what a request answers with no turn of its event loop between (IMG-5; SPEC.md §
+// KTX2's decode): `request` answers at its first poll and `requestOn` once a worker has run its job, each with `decode`'s
+// answer; the ends a job can come to besides that; and every fixture on four threads (threads_native.kama). On the web
+// both are a page's worker's (texturepage_web.kama).
+
+import {
+    std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared,
+    image::TextureFormat, image::TextureOptions, image::TextureRequest, image::TextureStatus,
+    image::ktx2::decode, image::ktx2::request, image::ktx2::requestOn,
+    Run, Held, Kept, fixture, textureOf, optionsFor, textureThreadCases,
+};
+export { textureRequestCases, texturePoll };
+
+// A poll as words: "pending", or its answer as `textureOf` has it.
+fn string texturePoll(ref TextureRequest r) {
+    TextureStatus s = r.poll();
+    return match (give s) {
+        case Pending: "pending";
+        case Ready(texture: t): textureOf(r: Result::Ok(value: give t));
+        case Failed(error: e): textureOf(r: Result::Err(error: e));
+    };
+}
+
+fn void held(ref Run run, const ref string name, const ref string got, const ref string want) {
+    string label = "ktx2 request: ${name}";
+    if (got == want) { run.pass(); } else { run.fail(name: label, why: "${got}, where ${want}"); }
+}
+
+// One file asked for here, then of workers, its bytes gone before either is polled.
+fn void one(ref Run run, const ref string name, const ref TextureOptions options, const ref string how) {
+    DynamicArray<uint8> file = fixture(name: "ktx2/textures/${name}");
+    string want = textureOf(r: decode(bytes: file.view(), options: options));
+    string after = want.startsWith(prefix: "refused") ? copy want : "refused: taken";
+    Shared<Kept> kept = new Kept.make();
+    Shared<Held> workers = new Held.of(kept: copy kept);
+    TextureRequest here = request(bytes: file.view(), options: options);
+    TextureRequest there = requestOn(bytes: file.view(), options: options, workers: copy workers);
+    for (isize i = 0; i < file.length(); i = i + 1) { file[i] = 0; }
+    file.clear();
+    string label = "${name}${how}";
+    held(run: ref run, name: "${label}, asked for", got: texturePoll(r: ref here), want: want);
+    held(run: ref run, name: "${label}, polled after its answer", got: texturePoll(r: ref here), want: after);
+    int64 jobs = kept.handed();
+    held(run: ref run, name: "${label}, the jobs handed over", got: "${jobs}", want: "1");
+    held(run: ref run, name: "${label}, before its job has run", got: texturePoll(r: ref there), want: "pending");
+    workers.runAll();
+    held(run: ref run, name: "${label}, run", got: texturePoll(r: ref there), want: want);
+    held(run: ref run, name: "${label}, run, polled after its answer", got: texturePoll(r: ref there), want: after);
+}
+
+@compileFor(ARCH_WASM32) fn void textureRequestCases(ref Run run) { }
+@compileFor(!ARCH_WASM32) fn void textureRequestCases(ref Run run) {
+    TextureOptions bc7 = optionsFor(format: TextureFormat::Bc7RgbaUnorm);
+    TextureOptions small = optionsFor(format: TextureFormat::Bc7RgbaUnorm);
+    small.limits.maxBytes = 100;
+    one(run: ref run, name: "etc1s-rgba-64x64.ktx2", options: bc7, how: "");
+    one(run: ref run, name: "uastc-rgba-64x64.ktx2", options: optionsFor(format: TextureFormat::Astc4x4Unorm), how: "");
+    one(run: ref run, name: "uastc-rgba-64x64.ktx2", options: small, how: " past its limit");
+    one(run: ref run, name: "etc1s-one-long-code.ktx2", options: bc7, how: ", damaged");
+    // a job dropped unrun, and one whose request was dropped before it ran
+    DynamicArray<uint8> file = fixture(name: "ktx2/textures/etc1s-rgba-64x64.ktx2");
+    Shared<Kept> kept = new Kept.make();
+    {
+        Shared<Held> workers = new Held.of(kept: copy kept);
+        TextureRequest r = requestOn(bytes: file.view(), options: bc7, workers: copy workers);
+        workers.dropAll();
+        held(run: ref run, name: "its job dropped unrun", got: texturePoll(r: ref r), want: "refused: not run");
+        held(run: ref run, name: "its job dropped unrun, asked again", got: texturePoll(r: ref r), want: "refused: not run");
+        { TextureRequest dropped = requestOn(bytes: file.view(), options: bc7, workers: copy workers); }
+        workers.runAll();
+    }
+    int64 gone = kept.gone();
+    held(run: ref run, name: "its workers gone once it is answered", got: "${gone}", want: "1");
+}

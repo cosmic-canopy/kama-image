@@ -13,7 +13,7 @@ import {
     image::jpeg::request, image::jpeg::requestOn, image::png::decode, image::png::requestOn as pngRequestOn,
     Run, threadCases,
 };
-export { workerCases, answerOf, fixture };
+export { workerCases, answerOf, fixture, Held, Kept };
 
 @compileFor(ARCH_WASM32) fn bool onWeb() { return true; }
 @compileFor(!ARCH_WASM32) fn bool onWeb() { return false; }

@@ -1,0 +1,13 @@
+file @compileFor(!ARCH_WASM32);
+// A texture handed to workers, natively, as a request holds it (src/texturerequest.kama): one to come
+// (answer_native.kama). On the web a worker of the page's transcodes it instead (texturing_web.kama).
+
+import { std::memory::Shared, image::TextureData, image::ImageError, image::Workers, Waiting, Answering };
+export { Texturing };
+
+type resource Texturing {
+    Waiting<TextureData> waiting;
+    public ctor on(Shared<Workers> workers) { this.waiting = Waiting.on(workers: give workers); }
+    public fn Answering<TextureData> answering() { return this.waiting.answering(); }
+    public fn Optional<Result<TextureData, ImageError>> answer() { return this.waiting.answer(); }
+}

@@ -1,0 +1,23 @@
+file @compileFor(ARCH_WASM32);
+// A KTX2's request on the web (request.kama): planned on the page, so a file is refused at once for all but what only its
+// blocks can say, then transcoded by a worker of the page's.
+
+import {
+    std::collections::ConstView, std::memory::Shared,
+    image::ImageError, image::TextureOptions, image::TextureRequest, image::Workers,
+    image::ktx2::detail::Plan, image::ktx2::detail::plan, image::web::Texturing,
+};
+export { ask, askOn };
+
+fn TextureRequest ask(ConstView<uint8> bytes, const ref TextureOptions options) {
+    Result<Plan, ImageError> planned = plan(bytes: bytes, options: options, away: true);
+    return match (give planned) {
+        case Err(error: e): TextureRequest.answered(result: Result::Err(error: e));
+        case Ok(value: p): TextureRequest.asked(texturing: Texturing.of(file: bytes, plan: give p));
+    };
+}
+
+// The page's worker is off its thread by itself, so workers are handed nothing.
+fn TextureRequest askOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+    return ask(bytes: bytes, options: options);
+}
