@@ -1,0 +1,88 @@
+--- a/transcoder/basisu_transcoder.cpp
++++ b/transcoder/basisu_transcoder.cpp
+@@ -1,4 +1,5 @@
+ ﻿// basisu_transcoder.cpp
++// Modified for @kama/image (third_party/basisu/image.patch): `#if` guards, so BASISD_SUPPORT_XUASTC and BASISD_SUPPORT_UASTC_HDR compile as 0, and UASTC's blocks read at any address.
+ // Copyright (C) 2019-2026 Binomial LLC. All Rights Reserved.
+ //
+ // Licensed under the Apache License, Version 2.0 (the "License");
+@@ -18,9 +19,13 @@
+ 
+ #include "basisu_astc_hdr_core.h"
+ 
++#if BASISD_SUPPORT_XUASTC || BASISD_SUPPORT_UASTC_HDR
+ #define BASISU_ASTC_HELPERS_IMPLEMENTATION
++#endif
+ #include "basisu_astc_helpers.h"
++#if BASISD_SUPPORT_XUASTC
+ #include "basisu_xbc7_decoder.h"
++#endif
+ 
+ #include <limits.h>
+ 
+@@ -249,6 +254,7 @@
+ #endif
+ 	}
+ 	
++#if BASISD_SUPPORT_XUASTC
+ 	// Used by arith encoder/decoder
+ 	namespace arith_fastbits_f32
+ 	{
+@@ -256,6 +262,7 @@
+ 		float g_lut_edge[TABLE_SIZE + 1]; // samples at m = 1 + i/TABLE_SIZE (for linear)
+ 
+ 	} // namespace arith_fastbits_f32
++#endif // BASISD_SUPPORT_XUASTC
+ 
+ 	inline uint16_t byteswap_uint16(uint16_t v)
+ 	{
+@@ -10188,7 +10195,7 @@
+ 			return false;
+ 		}
+ 
+-		const uastc_block* pSource_block = reinterpret_cast<const uastc_block *>(pImage_data);
++		const uint8_t* pSource = pImage_data;
+ 
+ 		const bool high_quality = (decode_flags & cDecodeFlagsHighQuality) != 0;
+ 		const bool from_alpha = has_alpha && (decode_flags & cDecodeFlagsTranscodeAlphaDataToOpaqueFormats) != 0;
+@@ -10207,8 +10214,12 @@
+ 			{
+ 				void* pDst_block = (uint8_t*)pDst_blocks + block_y * output_row_pitch_in_blocks_or_pixels * output_block_or_pixel_stride_in_bytes;
+ 								
+-				for (uint32_t block_x = 0; block_x < num_blocks_x; ++block_x, ++pSource_block, pDst_block = (uint8_t *)pDst_block + output_block_or_pixel_stride_in_bytes)
++				for (uint32_t block_x = 0; block_x < num_blocks_x; ++block_x, pSource += sizeof(uastc_block), pDst_block = (uint8_t *)pDst_block + output_block_or_pixel_stride_in_bytes)
+ 				{
++					// A copy, since pImage_data may be at any address and a uastc_block's is a multiple of 4.
++					uastc_block source_block;
++					memcpy(&source_block, pSource, sizeof(source_block));
++					const uastc_block* const pSource_block = &source_block;
+ 					switch (fmt)
+ 					{
+ 					case block_format::cUASTC_4x4:
+@@ -43030,6 +43041,7 @@
+ 
+ #endif // BASISD_SUPPORT_XUASTC
+ 
++#if BASISD_SUPPORT_XUASTC
+ static inline bool blocks_same_solid_colors(const astc_helpers::log_astc_block& a, const astc_helpers::log_astc_block& b, uint32_t tol)
+ {
+ 	if ((!a.m_solid_color_flag_ldr) || (!b.m_solid_color_flag_ldr))
+@@ -43150,6 +43162,8 @@
+ 	}
+ }
+ 
++#endif // BASISD_SUPPORT_XUASTC
++
+ bool basisu_lowlevel_xuastc_ldr_transcoder::transcode_slice(
+ 	basis_tex_format src_format, bool use_astc_srgb_decode_profile,
+ 	void* pDst_blocks,
+@@ -46057,7 +46071,9 @@
+ } // namespace basist
+ 
+ // XUBC7/XBC7 decoder source code
++#if BASISD_SUPPORT_XUASTC
+ #include "basisu_xbc7_decoder.inl"
++#endif
+ 
+ // Plain BC1/3/4/5 block unpackers (basist::bcu) and the DDS reader/transcoder (basist::dds_transcoder).
+ #include "basisu_dds_transcoder.inl"
