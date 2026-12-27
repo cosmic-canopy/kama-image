@@ -588,6 +588,21 @@ decodes with Apple's own library, so its pixels may differ by a little.
     - **Settled with them:** the format a file becomes. UASTC is ASTC 4x4, else BC7; ETC1S is ETC2, else BC7, as Khronos'
       KTX Developer Guide and three.js rank them; RGBA8 for a device with neither, and for a side that is not a multiple
       of 4. WebGPU guarantees BC, or both ETC2 and ASTC, so nothing weaker is ever needed.
+12. **Decided on 2026-12-27: on the web a KTX2 is transcoded in a Web Worker** (the owner: "A Web Worker (Recommended)";
+    the record, with what each way costs, measured, is kyoten's rendering.md § Decided, 2026-12-27).
+    - **So this package starts a worker on the web,** where decision 10 has it start no thread. Natively that stands: a
+      KTX2 is transcoded on workers the program hands in, or on the thread that asks.
+    - **The worker runs the page's own wasm,** compiled again from the browser's cache, and calls the transcoder in it by
+      itself, so nothing more is downloaded. At most two, made as they are needed and ended a second after the last texture.
+    - **Where no worker starts** (a page whose security policy allows none from a `blob:`, and node), the thread that polls
+      transcodes, one texture each turn of its event loop.
+    - **Rejected: a piece each frame on the page,** since an ETC1S level cannot be split without rewriting the
+      transcoder's loop, and a model's textures would take seconds to appear.
+    - **Settled with it: the transcoder is one unit of this package's,** `csrc/basisseam.cpp`, which sets its switches,
+      makes its prints nothing and includes its source. A program that imports no KTX2 then pays nothing, measured to the
+      byte; its `stderr` alone had cost a PNG program 317 bytes. Five `#if` guards, kept as a patch
+      beside the source, let its HDR and XUASTC halves be compiled out, which at this commit they cannot be, and take its first
+      use on the web from 90 ms to 26.
 
 ## Where the truth is
 
