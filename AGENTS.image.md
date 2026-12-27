@@ -548,6 +548,11 @@ on the web refused as `Unsupported`. Step 9, the browser's decoder behind it, is
        tables and scan headers, by the native decoder's own code, to its end marker. A cut or malformed file is refused
        as natively, at the same byte; a bad code inside a scan's data is the browser's. With `partial` the browser is
        given the file with its end marker added, and `isPartial()` is true wherever the end was missing.
+     - **With `partial`, a cut file's picture on the web is the browser's** (the owner: "Browser's picture
+       (Recommended)", once measured): every pixel outside the MCU the file breaks off in is libjpeg-turbo's, and that
+       MCU's may differ, since the browsers' assembly overflows on its garbage where the C the reference is built from
+       does not. A cut file the browser refuses, as Chrome does a sequential one of several scans, is `Truncated` at
+       the file's length. No decoder of kama's goes to a page.
      - **Bytes after a restart marker past a scan's last MCU are read past in a file of one scan, and refused in a file of
        several** (the owner: "Read past if one scan (Recommended)"), where they may be a table whose marker was damaged.
      - **The browser legs run on Linux's runner** (the owner: "Linux for this package (Recommended)"), as they need no
