@@ -25,6 +25,7 @@
     "web": { "visibility": "internal" }
   },
   "cincludes": ["csrc"],
+  "cxxflags": ["-ffp-contract=off"],
   "csources": ["csrc/basisseam.cpp", "third_party/basisu/zstd/zstddeclib.c"],
   "jsLibraries": ["js/imageseam.js", "js/ktx2seam.js"]
 }

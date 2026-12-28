@@ -617,6 +617,12 @@ decodes with Apple's own library, so its pixels may differ by a little.
       - **The patch has a sixth place.** The transcoder read UASTC's blocks through a pointer that must be a multiple of 4,
         and a program may hold a file anywhere, in a GLB say. Fuzzing found it, not the fixtures; each case now runs from
         an odd address too.
+      - **`-ffp-contract=off`, in `kama.json`'s `cxxflags`, keeps BC7's bytes the same everywhere.** Its encoder does its
+        arithmetic in floats, and clang on arm64 joins a multiply and an add into one instruction that rounds once, so
+        ARM Macs' BC7 differed. CI's macOS leg found it, 11 cases, and holds it. An x86-64 build given `-mfma` and
+        `-ffp-contract=on` fails the same 11 with the same bytes, so it can be looked into anywhere. The flag reaches every
+        C++ file of a program, as `@kama/jolt`'s does, and no C; `reproducible-float` would reach the whole program and
+        change its maths library, which a program that only reads a texture did not ask for.
       - **What it was fuzzed with:** libFuzzer over the seam and a copy of the plan, about 5 million files a minute under
         the address and undefined-behaviour sanitizers, with nothing found after that change; every flip of every fixture
         under the memory sanitizer; and the tests program under the address, undefined-behaviour and thread sanitizers.

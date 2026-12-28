@@ -569,7 +569,9 @@ takes no options. Every error names no chunk.
 `image::ktx2::decode(bytes:, options:) -> Result<TextureData, ImageError>` transcodes a KTX2 on the thread that calls:
 glTF's two kinds (`KHR_texture_basisu`), ETC1S under BasisLZ and UASTC, stored as it is or under Zstandard, flat, with
 the mip levels the file holds. The blocks are Basis Universal's to transcode, from its own source at `6d1d5f2`, vendored
-(`third_party/VENDORED.md`), and what comes out is byte for byte what its own reader and libktx give.
+(`third_party/VENDORED.md`), and what comes out is byte for byte what its own reader and libktx give on x86-64, on every
+platform: its float arithmetic is compiled with `-ffp-contract=off`, since an ARM Mac's compiler would otherwise round
+it another way.
 
 - **The format a file becomes** is the best the device takes, as Khronos' KTX Developer Guide ranks them:
 
