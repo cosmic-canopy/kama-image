@@ -5,7 +5,7 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.1.4] — unreleased
+## [0.1.4] — 2026-12-27
 
 ### Added
 
