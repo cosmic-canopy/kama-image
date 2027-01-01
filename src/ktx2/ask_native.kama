@@ -2,13 +2,13 @@ file @compileFor(!ARCH_WASM32);
 // A KTX2's request natively (request.kama): transcoded as it is asked for, or by the workers it is handed.
 
 import {
-    std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned, std::memory::Shared,
+    std::collections::DynamicArray, std::collections::View, std::memory::Owned, std::memory::Shared,
     image::TextureData, image::TextureOptions, image::TextureRequest, image::Job, image::Workers,
     image::web::Texturing, image::web::Answering, decode,
 };
 export { ask, askOn };
 
-fn TextureRequest ask(ConstView<uint8> bytes, const ref TextureOptions options) {
+fn TextureRequest ask(View<const uint8> bytes, const ref TextureOptions options) {
     return TextureRequest.answered(result: decode(bytes: bytes, options: options));
 }
 
@@ -23,7 +23,7 @@ type resource Ktx2Job implements Job, Sendable {
     }
 }
 
-fn TextureRequest askOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+fn TextureRequest askOn(View<const uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
     Texturing texturing = Texturing.on(workers: copy workers);
     DynamicArray<uint8> file = DynamicArray.empty();
     file.addAll(items: bytes);

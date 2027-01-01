@@ -9,7 +9,7 @@
 // segment it ends inside left out, and is to be ended with an EOI, as libjpeg-turbo's sources end one.
 
 import {
-    std::collections::ConstView, std::collections::DynamicArray,
+    std::collections::View, std::collections::DynamicArray,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::DecodeOptions,
     Frame, readFrame, beginScan, nextScan, nextMarker, marker, segmentLength, isJfif, isAdobe, fault,
 };
@@ -48,7 +48,7 @@ type resource Checked {
 
 // What the browser is handed of a file the check has read, to its EOI or, cut short, to its end or to the segment it
 // ends inside.
-fn DynamicArray<isize> handed(ConstView<uint8> b) {
+fn DynamicArray<isize> handed(View<const uint8> b) {
     DynamicArray<isize> ranges = DynamicArray.empty();
     isize at = 0;
     while (true) {
@@ -81,7 +81,7 @@ fn DynamicArray<isize> handed(ConstView<uint8> b) {
 
 // `bytes` checked, for a decode with `options`. The browser's picture is counted against `maxBytes` before any of it is
 // asked for: its samples as the page reads them back, 4 bytes a pixel, and the image's own.
-fn Result<Checked, ImageError> check(ConstView<uint8> bytes, const ref DecodeOptions options) {
+fn Result<Checked, ImageError> check(View<const uint8> bytes, const ref DecodeOptions options) {
     Result<Frame, ImageError> fr = readFrame(bytes: bytes);
     Frame f = match (give fr) { case Ok(value: v): give v; case Err(error: e): { return Result::Err(error: e); } };
     bool grey = options.keepGrey && f.count == 1;

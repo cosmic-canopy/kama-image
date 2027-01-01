@@ -14,12 +14,12 @@ Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest,
 rather than failing inside the source.
 
 ```kama
-import { core::println, std::collections::ConstView, std::collections::DynamicArray,
+import { core::println, std::collections::View, std::collections::DynamicArray,
          image::Image, image::ImageError, image::DecodeOptions,
          image::png::decode, image::png::encode, image::png::EncodeOptions };
 
 // A PNG's bytes in, and the same image written again with archival(): a file to keep in a repository.
-fn Result<DynamicArray<uint8>, ImageError> rewrite(ConstView<uint8> file) {
+fn Result<DynamicArray<uint8>, ImageError> rewrite(View<const uint8> file) {
     Result<Image, ImageError> decoded = decode(bytes: file, options: DecodeOptions.defaults());
     match (give decoded) {
         case Ok(value: img): {

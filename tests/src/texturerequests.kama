@@ -4,7 +4,7 @@
 // both are a page's worker's (texturepage_web.kama).
 
 import {
-    std::collections::DynamicArray, std::collections::ConstView, std::memory::Shared,
+    std::collections::DynamicArray, std::collections::View, std::memory::Shared,
     image::TextureFormat, image::TextureOptions, image::TextureRequest, image::TextureStatus,
     image::ktx2::decode, image::ktx2::request, image::ktx2::requestOn,
     Run, Held, Kept, fixture, textureOf, optionsFor, textureThreadCases,

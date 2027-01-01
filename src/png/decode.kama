@@ -10,7 +10,7 @@
 // index only through `try cast`, so no file ends the program.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::compress::zlib::ZlibReader, std::io::BufReader, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::ColorSpace,
     image::RenderingIntent, image::Cicp, image::DecodeOptions,
@@ -180,7 +180,7 @@ fn int64 reconstruct(ref FixedArray<uint8> raw, const ref Header h, const ref Ch
     return -1;
 }
 
-fn Result<Image, ImageError> decode(ConstView<uint8> bytes, const ref DecodeOptions options) {
+fn Result<Image, ImageError> decode(View<const uint8> bytes, const ref DecodeOptions options) {
     Scan s = Scan.starting(left: options.limits.maxBytes);
     FixedArray<uint8> palette = FixedArray.make(size: 768);
     FixedArray<uint8> alphas = FixedArray.make(size: 256);

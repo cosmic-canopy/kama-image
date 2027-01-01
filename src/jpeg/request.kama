@@ -10,14 +10,14 @@
 // `requestOn` hands the native decode to workers of the program's (§ Decided, 10; src/jobs.kama), and is `request` on the
 // web, whose browser decodes off the page's thread by itself.
 
-import { std::collections::ConstView, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, ask, askOn };
+import { std::collections::View, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, ask, askOn };
 
 export { request, requestOn };
 
 // The JPEG in `bytes`, decoded with `options`: answered at its first poll natively, and on the web once the browser has.
-fn DecodeRequest request(ConstView<uint8> bytes, const ref DecodeOptions options) { return ask(bytes: bytes, options: options); }
+fn DecodeRequest request(View<const uint8> bytes, const ref DecodeOptions options) { return ask(bytes: bytes, options: options); }
 
 // The same, natively decoded by `workers` from a copy of the file, and answered once they have run it.
-fn DecodeRequest requestOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+fn DecodeRequest requestOn(View<const uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
     return askOn(bytes: bytes, options: options, workers: give workers);
 }

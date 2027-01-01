@@ -9,14 +9,14 @@
 // instead (request.kama).
 
 import {
-    std::collections::ConstView,
+    std::collections::View,
     image::ImageError, image::TextureData, image::TextureOptions,
     image::ktx2::detail::Plan, image::ktx2::detail::plan, image::ktx2::detail::transcode,
 };
 
 export { decode };
 
-fn Result<TextureData, ImageError> decode(ConstView<uint8> bytes, const ref TextureOptions options) {
+fn Result<TextureData, ImageError> decode(View<const uint8> bytes, const ref TextureOptions options) {
     Result<Plan, ImageError> planned = plan(bytes: bytes, options: options, away: false);
     return match (give planned) {
         case Err(error: e): Result::Err(error: e);

@@ -3,13 +3,13 @@ file @compileFor(ARCH_WASM32);
 // blocks can say, then transcoded by a worker of the page's.
 
 import {
-    std::collections::ConstView, std::memory::Shared,
+    std::collections::View, std::memory::Shared,
     image::ImageError, image::TextureOptions, image::TextureRequest, image::Workers,
     image::ktx2::detail::Plan, image::ktx2::detail::plan, image::web::Texturing,
 };
 export { ask, askOn };
 
-fn TextureRequest ask(ConstView<uint8> bytes, const ref TextureOptions options) {
+fn TextureRequest ask(View<const uint8> bytes, const ref TextureOptions options) {
     Result<Plan, ImageError> planned = plan(bytes: bytes, options: options, away: true);
     return match (give planned) {
         case Err(error: e): TextureRequest.answered(result: Result::Err(error: e));
@@ -18,6 +18,6 @@ fn TextureRequest ask(ConstView<uint8> bytes, const ref TextureOptions options) 
 }
 
 // The page's worker is off its thread by itself, so workers are handed nothing.
-fn TextureRequest askOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+fn TextureRequest askOn(View<const uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
     return ask(bytes: bytes, options: options);
 }

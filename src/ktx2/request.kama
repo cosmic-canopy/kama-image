@@ -8,16 +8,16 @@
 // has had none for a second. Where a page may make none, a poll transcodes, one file each turn of the page's event loop.
 
 import {
-    std::collections::ConstView, std::memory::Shared,
+    std::collections::View, std::memory::Shared,
     image::TextureOptions, image::TextureRequest, image::Workers, ask, askOn,
 };
 
 export { request, requestOn };
 
 // The KTX2 in `bytes`, transcoded with `options`: natively as it is asked for, on the web by a worker.
-fn TextureRequest request(ConstView<uint8> bytes, const ref TextureOptions options) { return ask(bytes: bytes, options: options); }
+fn TextureRequest request(View<const uint8> bytes, const ref TextureOptions options) { return ask(bytes: bytes, options: options); }
 
 // The same, natively by `workers` from a copy of the file. On the web `workers` are handed nothing.
-fn TextureRequest requestOn(ConstView<uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
+fn TextureRequest requestOn(View<const uint8> bytes, const ref TextureOptions options, Shared<Workers> workers) {
     return askOn(bytes: bytes, options: options, workers: give workers);
 }

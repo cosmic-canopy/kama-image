@@ -3,7 +3,7 @@
 // what Basis Universal's own reader makes of it, which libktx's agrees with (expected_textures.kama).
 
 import {
-    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::digest::crc32::Crc32, std::digest::crc32::crc32,
     image::ImageError, image::ImageErrorKind, image::AlphaMode, image::ColorSpace, image::Transfer, image::Primaries,
     image::TextureData, image::TextureFormat, image::TextureOptions,
@@ -56,7 +56,7 @@ fn void held(ref Run run, const ref string name, const ref string got, const ref
     if (got == want) { run.pass(); } else { run.fail(name: label, why: "${got}, where ${want}"); }
 }
 
-fn string decoded(ConstView<uint8> bytes, const ref TextureOptions options) { return textureOf(r: decode(bytes: bytes, options: options)); }
+fn string decoded(View<const uint8> bytes, const ref TextureOptions options) { return textureOf(r: decode(bytes: bytes, options: options)); }
 
 // Every fixture in every format it can become. A texture whose sides are no multiple of 4 is RGBA8 whatever the device takes.
 fn void everyFormat(ref Run run) {

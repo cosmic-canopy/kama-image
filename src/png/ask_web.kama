@@ -1,9 +1,9 @@
 file @compileFor(ARCH_WASM32);
 // A PNG's request on the web (request.kama): decoded on the page as it is asked for, so workers are handed nothing.
 
-import { std::collections::ConstView, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, decode };
+import { std::collections::View, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, decode };
 export { askOn };
 
-fn DecodeRequest askOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+fn DecodeRequest askOn(View<const uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
     return DecodeRequest.answered(result: decode(bytes: bytes, options: options));
 }

@@ -7,7 +7,7 @@
 //   borrow img.bytes() as b { queue.writeTexture(…, data: b); }     // every format, as bytes
 //   borrow img.samples16() as s { uint16 first = s[0]; }            // a 16-bit format's samples, typed
 
-import { std::collections::FixedArray, std::collections::DynamicArray, std::collections::ConstView, ImageError, ImageErrorKind,
+import { std::collections::FixedArray, std::collections::DynamicArray, std::collections::View, ImageError, ImageErrorKind,
          ColorSpace, RenderingIntent, Cicp, MasteringDisplay, ContentLight };
 
 export { Image, PixelFormat, AlphaMode, Samples8, Samples16, SamplesF32, IccProfileBytes, ExifBytes };
@@ -43,12 +43,12 @@ type enum PixelFormat implements Sendable {
 type enum AlphaMode implements Sendable { Opaque, Straight, Premultiplied }
 
 // The typed windows on an image's samples. Each is empty unless the image holds samples of its type.
-@viewable type contract Samples8 for resource { const fn ConstView<uint8> samples8(); }
-@viewable type contract Samples16 for resource { const fn ConstView<uint16> samples16(); }
-@viewable type contract SamplesF32 for resource { const fn ConstView<float32> samplesF32(); }
+@viewable type contract Samples8 for resource { const fn View<const uint8> samples8(); }
+@viewable type contract Samples16 for resource { const fn View<const uint16> samples16(); }
+@viewable type contract SamplesF32 for resource { const fn View<const float32> samplesF32(); }
 // The embedded ICC profile and the Exif data, as the file holds them; each empty when the file has none.
-@viewable type contract IccProfileBytes for resource { const fn ConstView<uint8> iccProfile(); }
-@viewable type contract ExifBytes for resource { const fn ConstView<uint8> exif(); }
+@viewable type contract IccProfileBytes for resource { const fn View<const uint8> iccProfile(); }
+@viewable type contract ExifBytes for resource { const fn View<const uint8> exif(); }
 
 // Whether `n` samples are exactly `width` × `height` × `channels`, without a product that could overflow.
 fn bool fits(isize width, isize height, isize channels, isize n) {
@@ -107,7 +107,7 @@ fn int32 unorm(float32 v, float32 scale) {
     return cast<int32>(v * scale + 0.5f32);
 }
 
-type resource Image implements Sendable, BytesViewable<ConstView<uint8>>, Samples8, Samples16, SamplesF32, IccProfileBytes, ExifBytes {
+type resource Image implements Sendable, BytesViewable<View<const uint8>>, Samples8, Samples16, SamplesF32, IccProfileBytes, ExifBytes {
     isize w;
     isize h;
     PixelFormat fmt;
@@ -202,7 +202,7 @@ type resource Image implements Sendable, BytesViewable<ConstView<uint8>>, Sample
     public fn void setPartial(bool partial) { this.partialRows = partial; }
 
     // Every sample as bytes, in the host's order: what a texture upload takes.
-    public const fn ConstView<uint8> bytes() {
+    public const fn View<const uint8> bytes() {
         if (this.fmt.sampleBytes() == 2) { return this.s16.view().bytes(); }
         if (this.fmt.sampleBytes() == 4) { return this.s32.view().bytes(); }
         return this.s8.view();
@@ -256,9 +256,9 @@ type resource Image implements Sendable, BytesViewable<ConstView<uint8>>, Sample
         return Result::Ok(value: give made);
     }
 
-    public const fn ConstView<uint8> samples8() { return this.s8.view(); }
-    public const fn ConstView<uint16> samples16() { return this.s16.view(); }
-    public const fn ConstView<float32> samplesF32() { return this.s32.view(); }
-    public const fn ConstView<uint8> iccProfile() { return this.icc.view(); }
-    public const fn ConstView<uint8> exif() { return this.exifData.view(); }
+    public const fn View<const uint8> samples8() { return this.s8.view(); }
+    public const fn View<const uint16> samples16() { return this.s16.view(); }
+    public const fn View<const float32> samplesF32() { return this.s32.view(); }
+    public const fn View<const uint8> iccProfile() { return this.icc.view(); }
+    public const fn View<const uint8> exif() { return this.exifData.view(); }
 }

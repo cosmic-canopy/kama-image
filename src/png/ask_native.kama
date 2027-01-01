@@ -2,7 +2,7 @@ file @compileFor(!ARCH_WASM32);
 // A PNG's request natively (request.kama): decoded by the workers it is handed.
 
 import {
-    std::collections::DynamicArray, std::collections::ConstView, std::memory::Owned, std::memory::Shared,
+    std::collections::DynamicArray, std::collections::View, std::memory::Owned, std::memory::Shared,
     image::Image, image::DecodeOptions, image::DecodeRequest, image::Job, image::Workers, image::web::Decoding, image::web::Answering, decode,
 };
 export { askOn };
@@ -18,7 +18,7 @@ type resource PngJob implements Job, Sendable {
     }
 }
 
-fn DecodeRequest askOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+fn DecodeRequest askOn(View<const uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
     Decoding decoding = Decoding.on(workers: copy workers);
     DynamicArray<uint8> file = DynamicArray.empty();
     file.addAll(items: bytes);

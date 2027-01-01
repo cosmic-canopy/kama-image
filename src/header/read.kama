@@ -7,7 +7,7 @@
 //   Optional<ImageFormat> f = formatOf(bytes: file.view());
 
 import {
-    std::collections::ConstView,
+    std::collections::View,
     image::ImageError, image::ImageErrorKind, image::ImageInfo, image::ImageFormat, image::DecodeOptions,
     image::png::readHeader as readPngHeader, image::png::PngHeader,
     image::jpeg::readHeader as readJpegHeader, image::jpeg::JpegHeader,
@@ -19,7 +19,7 @@ export { readHeader, formatOf };
 
 // The facts of the file in `bytes`, held to `options`' limits as a decode holds it. A file of no format this package
 // reads is refused as `Signature` at its first byte, and an empty one as `Truncated` there.
-fn Result<ImageInfo, ImageError> readHeader(ConstView<uint8> bytes, const ref DecodeOptions options) {
+fn Result<ImageInfo, ImageError> readHeader(View<const uint8> bytes, const ref DecodeOptions options) {
     if (bytes.length() == 0) { return Result::Err(error: ImageError.make(kind: ImageErrorKind::Truncated, at: 0, chunk: 0)); }
     if (bytes[0] == 137) {
         Result<PngHeader, ImageError> r = readPngHeader(bytes: bytes, options: options);
@@ -56,7 +56,7 @@ fn Result<ImageInfo, ImageError> readHeader(ConstView<uint8> bytes, const ref De
 // bytes, JPEG's FF D8 FF and WebP's `RIFF`, four bytes of any value and `WEBPVP`, as WHATWG's MIME Sniffing matches an
 // image type (§ 6.1), and KTX2's twelve-byte identifier. No header is read, so `readHeader` may still refuse a file it
 // names: this is the format a file claims, which a caller holds a declared media type to.
-fn Optional<ImageFormat> formatOf(ConstView<uint8> bytes) {
+fn Optional<ImageFormat> formatOf(View<const uint8> bytes) {
     InlineArray<uint8>#(8) png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     InlineArray<uint8>#(3) jpeg = [0xFF, 0xD8, 0xFF];
     InlineArray<uint8>#(14) webp = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50];

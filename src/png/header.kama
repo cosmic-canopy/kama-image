@@ -10,7 +10,7 @@
 // that IDAT's length and type is not read.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     image::ImageError, image::ColorSpace, image::DecodeOptions, image::ImageFormat, image::ImageInfo,
     image::png::detail::Scan, image::png::detail::scanHeader, image::png::detail::spaceOf,
 };
@@ -93,7 +93,7 @@ type value PngHeader {
 }
 
 // The header of the PNG in `bytes`, to its first IDAT, held to `options`' limits as the decode holds it.
-fn Result<PngHeader, ImageError> readHeader(ConstView<uint8> bytes, const ref DecodeOptions options) {
+fn Result<PngHeader, ImageError> readHeader(View<const uint8> bytes, const ref DecodeOptions options) {
     Scan s = Scan.starting(left: options.limits.maxBytes);
     FixedArray<uint8> palette = FixedArray.make(size: 768);
     FixedArray<uint8> alphas = FixedArray.make(size: 256);

@@ -8,7 +8,7 @@
 // and the codebooks the levels share, its endpoints, its selectors and its tables.
 
 import {
-    std::collections::ConstView, std::collections::FixedArray,
+    std::collections::View, std::collections::FixedArray,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::AlphaMode,
     image::TextureData, image::TextureFormat, image::TextureOptions,
     image::ktx2::Ktx2Header, image::ktx2::Ktx2Supercompression, image::ktx2::readHeader,
@@ -24,7 +24,7 @@ fn int64 times(int64 a, int64 b, int64 most) {
 }
 
 // A window on a plan's numbers.
-@viewable type contract PlanSteps for resource { const fn ConstView<int64> steps(); }
+@viewable type contract PlanSteps for resource { const fn View<const int64> steps(); }
 
 type resource Plan implements PlanSteps {
     FixedArray<int64> numbers;
@@ -51,7 +51,7 @@ type resource Plan implements PlanSteps {
     friend plan[of, numbers, total, books];
 
     // The numbers basisseam_transcode takes, and the bytes it writes.
-    public const fn ConstView<int64> steps() { return this.numbers.view(); }
+    public const fn View<const int64> steps() { return this.numbers.view(); }
     public const fn isize bytes() { return this.total; }
 
     // What the transcoder made of it: `texture`, `bytes()` long, where `code` is 0, else why not. A level or the codebooks
@@ -86,7 +86,7 @@ fn int64 numberOf(TextureFormat format) {
 // The plan of the KTX2 in `bytes`, for a decode with `options` on this thread or, with `away`, in a page's worker, which
 // makes the texture in its own memory and hands it over in a buffer the page copies: the file is held once more, and the
 // texture three times.
-fn Result<Plan, ImageError> plan(ConstView<uint8> bytes, const ref TextureOptions options, bool away) {
+fn Result<Plan, ImageError> plan(View<const uint8> bytes, const ref TextureOptions options, bool away) {
     Result<Ktx2Header, ImageError> read = readHeader(bytes: bytes);
     Ktx2Header head = match (read) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
     ImageErrorKind no = ImageErrorKind::Unsupported;

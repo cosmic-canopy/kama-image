@@ -5,7 +5,7 @@
 
 import {
     std::fs::readFile, std::fs::writeFile, std::io::IoError, std::io::BufReader, std::io::SliceReader,
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::compress::zlib::ZlibReader, std::compress::deflate::DeflateLevel,
     std::digest::crc32::crc32,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::ColorSpace,
@@ -16,7 +16,7 @@ import {
 
 export { encodeCases, chunksOf, encodedBy, sameAs, sameMetadata, patterned, writeEncoded };
 
-fn uint32 be32At(ConstView<uint8> b, isize at) {
+fn uint32 be32At(View<const uint8> b, isize at) {
     return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
 }
 
@@ -25,7 +25,7 @@ fn void verdict(ref Run run, const ref string name, const ref string why) {
 }
 
 // A PNG's chunks in order: each one's type, the byte its data starts at, and its length.
-fn void chunksOf(ConstView<uint8> file, ref DynamicArray<uint32> kinds, ref DynamicArray<isize> starts, ref DynamicArray<isize> lengths) {
+fn void chunksOf(View<const uint8> file, ref DynamicArray<uint32> kinds, ref DynamicArray<isize> starts, ref DynamicArray<isize> lengths) {
     isize at = 8;
     while (at + 12 <= file.length()) {
         isize n = cast<isize>(be32At(b: file, at: at));
@@ -37,7 +37,7 @@ fn void chunksOf(ConstView<uint8> file, ref DynamicArray<uint32> kinds, ref Dyna
 }
 
 // The filter byte of each row of a PNG the encoder wrote: its image data inflated, and each row's first byte.
-fn DynamicArray<uint8> rowFiltersOf(ConstView<uint8> file) {
+fn DynamicArray<uint8> rowFiltersOf(View<const uint8> file) {
     DynamicArray<uint32> kinds = DynamicArray.empty();
     DynamicArray<isize> starts = DynamicArray.empty();
     DynamicArray<isize> lengths = DynamicArray.empty();

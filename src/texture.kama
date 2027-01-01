@@ -4,12 +4,12 @@
 //
 //   borrow t.bytes() as b {
 //       for (isize i = 0; i < t.levels(); i = i + 1) {
-//           ConstView<uint8> level = b.slice(from: t.levelStart(level: i), count: t.levelBytes(level: i));
+//           View<const uint8> level = b.slice(from: t.levelStart(level: i), count: t.levelBytes(level: i));
 //           …                                       // `rowBytes(level: i)` a row of blocks, `rows(level: i)` rows
 //       }
 //   }
 
-import { std::collections::FixedArray, std::collections::ConstView, ImageError, ImageErrorKind, AlphaMode, ColorSpace, DecodeLimits };
+import { std::collections::FixedArray, std::collections::View, ImageError, ImageErrorKind, AlphaMode, ColorSpace, DecodeLimits };
 
 export { TextureData, TextureFormat, TextureOptions };
 
@@ -61,7 +61,7 @@ fn isize halved(isize size, isize level) {
 
 fn isize blocks(isize texels, isize side) { return texels / side + (texels % side == 0 ? 0 : 1); }
 
-type resource TextureData implements Sendable, BytesViewable<ConstView<uint8>> {
+type resource TextureData implements Sendable, BytesViewable<View<const uint8>> {
     TextureFormat fmt;
     isize w;
     isize h;
@@ -151,5 +151,5 @@ type resource TextureData implements Sendable, BytesViewable<ConstView<uint8>> {
     }
 
     // Its levels' bytes, laid out as `fromBytes` takes them.
-    public const fn ConstView<uint8> bytes() { return this.data.view(); }
+    public const fn View<const uint8> bytes() { return this.data.view(); }
 }

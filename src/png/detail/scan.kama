@@ -5,7 +5,7 @@
 // on anything the header holds.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::compress::zlib::ZlibReader, std::io::BufReader, std::io::SliceReader, std::io::IoError, std::io::IoErrorKind,
     std::digest::crc32::crc32, std::encoding::utf8::decode as decodeUtf8, std::encoding::utf8::Utf8Error,
     image::ImageError, image::ImageErrorKind, image::Chromaticities, image::ContentLight, image::DecodeOptions,
@@ -89,7 +89,7 @@ fn bool take(ref int64 left, int64 amount) {
 
 // An iCCP chunk's data: its profile inflated, at most `most` bytes, and checked, with its name in `name`; empty when the
 // chunk is dropped, and `tooLarge` set when the profile would pass `most`.
-fn DynamicArray<uint8> iccOf(ConstView<uint8> data, int64 colourType, int64 most, ref string name, ref bool tooLarge) {
+fn DynamicArray<uint8> iccOf(View<const uint8> data, int64 colourType, int64 most, ref string name, ref bool tooLarge) {
     isize n = data.length();
     isize k = 0;
     while (k < n && k < 80 && data[k] != 0) { k = k + 1; }
@@ -125,7 +125,7 @@ fn DynamicArray<uint8> iccOf(ConstView<uint8> data, int64 colourType, int64 most
 // or after the image data.
 // What the chunks give besides the facts `Scan` holds goes in the buffers the caller hands it: the palette and its
 // alphas, the ICC profile and its name, the Exif data, and the image data so far.
-fn Optional<ImageError> step(ConstView<uint8> bytes, const ref DecodeOptions options, ref Scan s, ref FixedArray<uint8> palette,
+fn Optional<ImageError> step(View<const uint8> bytes, const ref DecodeOptions options, ref Scan s, ref FixedArray<uint8> palette,
                              ref FixedArray<uint8> alphas, ref DynamicArray<uint8> icc, ref string iccName,
                              ref DynamicArray<uint8> exif, ref DynamicArray<uint8> data) {
     isize n = bytes.length();
@@ -328,7 +328,7 @@ fn Optional<ImageError> step(ConstView<uint8> bytes, const ref DecodeOptions opt
 // length and type are there, whether or not the rest of it is. There, as libpng's png_read_info does before it reads
 // the IDAT, a palette image with no PLTE is refused (pngread.c: "Missing PLTE before IDAT"). An IDAT before IHDR is
 // `step`'s to refuse, as every chunk before IHDR is.
-fn Optional<ImageError> scanHeader(ConstView<uint8> bytes, const ref DecodeOptions options, ref Scan s,
+fn Optional<ImageError> scanHeader(View<const uint8> bytes, const ref DecodeOptions options, ref Scan s,
                                    ref FixedArray<uint8> palette, ref FixedArray<uint8> alphas, ref DynamicArray<uint8> icc,
                                    ref string iccName, ref DynamicArray<uint8> exif, ref DynamicArray<uint8> data) {
     isize n = bytes.length();

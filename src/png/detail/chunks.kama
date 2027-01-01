@@ -3,7 +3,7 @@
 // colour space the colour chunks give. The decoder fills a `Chunks` from a file; the encoder fills one from an image,
 // and asks `spaceOf` whether the file it writes would decode to the image's colour space.
 
-import { std::collections::ConstView, image::ColorSpace, image::Primaries, image::Transfer, image::Chromaticities,
+import { std::collections::View, image::ColorSpace, image::Primaries, image::Transfer, image::Chromaticities,
          image::MasteringDisplay, image::ContentLight };
 
 export { IHDR, PLTE, IDAT, IEND, TRNS, CICP, ICCP, SRGB, GAMA, CHRM, MDCV, CLLI, EXIF, PHYS, ACTL, be32, be16, paeth, Chunks,
@@ -25,11 +25,11 @@ comptime uint32 EXIF = 0x65584966ui32;
 comptime uint32 PHYS = 0x70485973ui32;
 comptime uint32 ACTL = 0x6163544Cui32;
 
-fn uint32 be32(ConstView<uint8> b, isize at) {
+fn uint32 be32(View<const uint8> b, isize at) {
     return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
 }
 
-fn uint16 be16(ConstView<uint8> b, isize at) { return (cast<uint16>(b[at]) << 8) | cast<uint16>(b[at + 1]); }
+fn uint16 be16(View<const uint8> b, isize at) { return (cast<uint16>(b[at]) << 8) | cast<uint16>(b[at + 1]); }
 
 fn int32 paeth(int32 a, int32 b, int32 c) {
     int32 p = a + b - c;
@@ -96,7 +96,7 @@ fn bool near(const ref Chromaticities c, int32 wx, int32 wy, int32 rx, int32 ry,
 // An ICC profile checked as libpng 1.6.50 checks one before it keeps it (its png_icc_check_header and
 // png_icc_check_tag_table): the length it declares, the tag table inside it, its signature, its rendering intent, an RGB
 // profile for a colour image and a grey one for a grey image, and not an abstract one.
-fn bool iccValid(ConstView<uint8> b, int64 colourType) {
+fn bool iccValid(View<const uint8> b, int64 colourType) {
     isize n = b.length();
     if (n < 132) { return false; }
     int64 size = cast<int64>(n);

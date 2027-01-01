@@ -21,7 +21,7 @@
 // chunk, holding some profile.
 
 import {
-    std::collections::ConstView,
+    std::collections::View,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
     image::ImageFormat, image::ImageInfo,
 };
@@ -120,19 +120,19 @@ fn ImageError fault(ImageErrorKind kind, isize at, uint32 chunk) {
     return ImageError.make(kind: kind, at: cast<int64>(at), chunk: chunk);
 }
 
-fn isize le16(ConstView<uint8> b, isize at) { return cast<isize>(b[at]) | (cast<isize>(b[at + 1]) << 8); }
-fn int64 le24(ConstView<uint8> b, isize at) {
+fn isize le16(View<const uint8> b, isize at) { return cast<isize>(b[at]) | (cast<isize>(b[at + 1]) << 8); }
+fn int64 le24(View<const uint8> b, isize at) {
     return cast<int64>(b[at]) | (cast<int64>(b[at + 1]) << 8) | (cast<int64>(b[at + 2]) << 16);
 }
-fn int64 le32(ConstView<uint8> b, isize at) { return le24(b: b, at: at) | (cast<int64>(b[at + 3]) << 24); }
+fn int64 le32(View<const uint8> b, isize at) { return le24(b: b, at: at) | (cast<int64>(b[at + 3]) << 24); }
 
 // The chunk at `at`'s four letters, as `ImageError.chunk()` gives a chunk.
-fn uint32 tagAt(ConstView<uint8> b, isize at) {
+fn uint32 tagAt(View<const uint8> b, isize at) {
     return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
 }
 
 // Whether the four bytes at `at` are `tag`.
-fn bool tagged(ConstView<uint8> b, isize at, const ref string tag) {
+fn bool tagged(View<const uint8> b, isize at, const ref string tag) {
     bool same = true;
     isize i = 0;
     borrow tag.bytes() as t {
@@ -145,7 +145,7 @@ fn bool tagged(ConstView<uint8> b, isize at, const ref string tag) {
 }
 
 // The chunk at `at`'s size with its pad byte, refused at its size where it passes `end`.
-fn Result<int64, ImageError> paddedSize(ConstView<uint8> b, isize at, isize end) {
+fn Result<int64, ImageError> paddedSize(View<const uint8> b, isize at, isize end) {
     int64 size = le32(b: b, at: at + 4);
     int64 padded = size + (size & 1);
     if (padded > cast<int64>(end - at - 8)) { return Result::Err(error: fault(kind: ImageErrorKind::Header, at: at + 4, chunk: tagAt(b: b, at: at))); }
@@ -154,7 +154,7 @@ fn Result<int64, ImageError> paddedSize(ConstView<uint8> b, isize at, isize end)
 
 // The bitstream header of the image chunk at `at`, its payload `padded` bytes with its pad: a VP8 key frame's 10 bytes,
 // as VP8GetInfo reads them, or a VP8L image's 5, as VP8LGetInfo does.
-fn Result<Bitstream, ImageError> bitstream(ConstView<uint8> b, isize at, int64 padded) {
+fn Result<Bitstream, ImageError> bitstream(View<const uint8> b, isize at, int64 padded) {
     uint32 tag = tagAt(b: b, at: at);
     isize data = at + 8;
     if (tagged(b: b, at: at, tag: "VP8L")) {
@@ -184,7 +184,7 @@ fn Result<Bitstream, ImageError> bitstream(ConstView<uint8> b, isize at, int64 p
 
 // A frame's chunks from `start`, as StoreFrame keeps them: an ALPH chunk and an image chunk, at most one of each, ending
 // at the first other chunk or at `end`. A frame with no image is refused where the image should be.
-fn Result<Frame, ImageError> storeFrame(ConstView<uint8> b, isize start, isize end) {
+fn Result<Frame, ImageError> storeFrame(View<const uint8> b, isize start, isize end) {
     Frame f = Frame.empty();
     isize s = start;
     if (end - s < 8) {
@@ -234,7 +234,7 @@ fn Result<Frame, ImageError> storeFrame(ConstView<uint8> b, isize start, isize e
 fn Result<WebPHeader, ImageError> refused(ImageError e) { return Result::Err(error: e); }
 
 // The header of the WebP in `bytes`.
-fn Result<WebPHeader, ImageError> readHeader(ConstView<uint8> bytes) {
+fn Result<WebPHeader, ImageError> readHeader(View<const uint8> bytes) {
     isize n = bytes.length();
     string riffText = "RIFF";
     string webpText = "WEBP";

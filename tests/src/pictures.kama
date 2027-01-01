@@ -2,7 +2,7 @@
 // a picture differs, never where.
 
 import {
-    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::View,
     image::Image, image::ImageError, image::DecodeOptions, image::PixelFormat, image::png::decode,
 };
 

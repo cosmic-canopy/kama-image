@@ -5,11 +5,11 @@
 // On the web the package's own decoder reads a PNG on the page, whose build starts no thread, so it is decoded as it is
 // asked for and answers at its first poll.
 
-import { std::collections::ConstView, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, askOn };
+import { std::collections::View, std::memory::Shared, image::DecodeOptions, image::DecodeRequest, image::Workers, askOn };
 
 export { requestOn };
 
 // The PNG in `bytes`, decoded with `options`, natively by `workers` from a copy of the file.
-fn DecodeRequest requestOn(ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+fn DecodeRequest requestOn(View<const uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
     return askOn(bytes: bytes, options: options, workers: give workers);
 }

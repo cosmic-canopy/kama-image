@@ -9,7 +9,7 @@
 //   nextScan(bytes: bytes, from: at, f: ref f)   // from the marker after its data, to the next scan or to EOI
 
 import {
-    std::collections::ConstView, std::collections::FixedArray,
+    std::collections::View, std::collections::FixedArray,
     image::ImageError, image::ImageErrorKind, image::ColorSpace,
     image::jpeg::readHeader, image::jpeg::JpegHeader,
     HuffTables, NATURAL,
@@ -21,7 +21,7 @@ fn ImageError fault(ImageErrorKind kind, isize at) { return ImageError.make(kind
 
 fn Optional<ImageError> refusal(ImageErrorKind kind, isize at) { return Optional::Some(value: fault(kind: kind, at: at)); }
 
-fn isize be16(ConstView<uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
+fn isize be16(View<const uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
 
 fn isize roundUp(isize a, isize b) { return (a + b - 1) / b; }
 
@@ -134,7 +134,7 @@ type resource Frame {
 
 // get_dqt: the segment's tables, at `data` for `size` bytes, 8 or 16 bits a multiplier. Refused where it names a table
 // past the fourth (JERR_DQT_INDEX), or its length does not end on a table's end (JERR_BAD_LENGTH).
-fn Optional<ImageError> readDqt(ConstView<uint8> b, isize data, isize size, ref Frame f) {
+fn Optional<ImageError> readDqt(View<const uint8> b, isize data, isize size, ref Frame f) {
     isize at = data;
     isize end = data + size;
     while (at < end) {
@@ -156,7 +156,7 @@ fn Optional<ImageError> readDqt(ConstView<uint8> b, isize data, isize size, ref 
 
 // get_dht: the segment's tables. Refused where a table's counts pass 256 or the segment (JERR_BAD_HUFF_TABLE), it names
 // a table past the fourth (JERR_DHT_INDEX), or its length does not end on a table's end (JERR_BAD_LENGTH).
-fn Optional<ImageError> readDht(ConstView<uint8> b, isize data, isize size, ref Frame f) {
+fn Optional<ImageError> readDht(View<const uint8> b, isize data, isize size, ref Frame f) {
     isize at = data;
     isize left = size;
     while (left > 16) {
@@ -182,7 +182,7 @@ fn Optional<ImageError> readDht(ConstView<uint8> b, isize data, isize size, ref 
 
 // The marker at `from`, as readHeader reads one: its code into `code`, and the byte after it. Fill bytes of 0xFF
 // before it are passed over; a byte that is not 0xFF where a marker belongs, or 0xFF 0x00, is no marker's (ChunkType).
-fn Result<isize, ImageError> marker(ConstView<uint8> b, isize from, ref uint8 code) {
+fn Result<isize, ImageError> marker(View<const uint8> b, isize from, ref uint8 code) {
     isize n = b.length();
     isize at = from;
     if (at >= n) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
@@ -195,7 +195,7 @@ fn Result<isize, ImageError> marker(ConstView<uint8> b, isize from, ref uint8 co
 }
 
 // The length of the segment at `at` (its length's first byte), checked to hold its own two bytes and to fit the file.
-fn Result<isize, ImageError> segmentLength(ConstView<uint8> b, isize at) {
+fn Result<isize, ImageError> segmentLength(View<const uint8> b, isize at) {
     isize n = b.length();
     if (n - at < 2) { return Result::Err(error: fault(kind: ImageErrorKind::Truncated, at: n)); }
     isize length = be16(b: b, at: at);
@@ -205,18 +205,18 @@ fn Result<isize, ImageError> segmentLength(ConstView<uint8> b, isize at) {
 }
 
 // examine_app0's JFIF, on an APP0's data at `data`, `size` bytes: its first 14 bytes, "JFIF" and a 0 first.
-fn bool isJfif(ConstView<uint8> b, isize data, isize size) {
+fn bool isJfif(View<const uint8> b, isize data, isize size) {
     return size >= 14 && b[data] == 0x4A && b[data + 1] == 0x46 && b[data + 2] == 0x49 && b[data + 3] == 0x46 && b[data + 4] == 0;
 }
 
 // examine_app14's Adobe marker, on an APP14's data: its first 12 bytes, "Adobe" first and the transform last.
-fn bool isAdobe(ConstView<uint8> b, isize data, isize size) {
+fn bool isAdobe(View<const uint8> b, isize data, isize size) {
     return size >= 12 && b[data] == 0x41 && b[data + 1] == 0x64 && b[data + 2] == 0x6F && b[data + 3] == 0x62 && b[data + 4] == 0x65;
 }
 
 // A segment between markers, at its length: its tables read (DQT, DHT, DRI), any other passed over by its length.
 // The byte after it.
-fn Result<isize, ImageError> tableOrSkip(ConstView<uint8> b, uint8 code, isize at, ref Frame f) {
+fn Result<isize, ImageError> tableOrSkip(View<const uint8> b, uint8 code, isize at, ref Frame f) {
     Result<isize, ImageError> lr = segmentLength(b: b, at: at);
     isize length = match (lr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
     Optional<ImageError> wrong = Optional::None;
@@ -250,7 +250,7 @@ fn bool frameMarker(uint8 code) {
 
 // The first marker from `from` on: its own 0xFF, the last where fill bytes stand before it, any other byte and any
 // 0xFF 0x00 passed over, as next_marker passes them; or the file's length where the file ends first.
-fn isize nextMarker(ConstView<uint8> b, isize from) {
+fn isize nextMarker(View<const uint8> b, isize from) {
     isize n = b.length();
     isize at = from;
     while (at < n) {
@@ -267,7 +267,7 @@ fn isize nextMarker(ConstView<uint8> b, isize from) {
 // get_sos at `at`, its length's first byte: its length, its components, each a frame component named once, and their
 // tables, then Ss, Se, Ah and Al. Each component is the first frame component of its id from the scan's own place on
 // (`!cinfo->cur_comp_info[ci]`), never one the scan named already (JERR_BAD_COMPONENT_ID).
-fn Optional<ImageError> readScan(ConstView<uint8> b, isize at, ref Frame f) {
+fn Optional<ImageError> readScan(View<const uint8> b, isize at, ref Frame f) {
     Result<isize, ImageError> sr = segmentLength(b: b, at: at);
     isize length = match (sr) { case Ok(value: v): v; case Err(error: e): { return Optional::Some(value: e); } };
     if (length < 3) { return refusal(kind: ImageErrorKind::Header, at: at); }
@@ -300,7 +300,7 @@ fn Optional<ImageError> readScan(ConstView<uint8> b, isize at, ref Frame f) {
 // The file's markers to its first scan's header, that header read, the colour model settled and each component's
 // sampling, all before anything is allocated by the image's size. Refused as readHeader refuses it, then what no leg
 // decodes, then each marker's fault in the file's order.
-fn Result<Frame, ImageError> readFrame(ConstView<uint8> bytes) {
+fn Result<Frame, ImageError> readFrame(View<const uint8> bytes) {
     Result<JpegHeader, ImageError> hr = readHeader(bytes: bytes);
     JpegHeader h = match (hr) { case Ok(value: v): v; case Err(error: e): { return Result::Err(error: e); } };
     isize sof = cast<isize>(h.frameOffset());
@@ -485,7 +485,7 @@ fn Optional<ImageError> beginScan(ref Frame f) {
 // of one scan the bytes after a restart marker are read past to the next marker: the scan holds more than its frame,
 // "extra lines at the bottom" (RFC 2435 § 3.1.9), and nothing after it changes the picture. In a file of several they
 // may be a table whose marker was damaged, and are refused as junk (AGENTS.image.md § Decided, 9, 2026-12-26).
-fn Optional<ImageError> nextScan(ConstView<uint8> bytes, isize from, ref Frame f) {
+fn Optional<ImageError> nextScan(View<const uint8> bytes, isize from, ref Frame f) {
     isize at = from;
     while (true) {
         uint8 code = 0;

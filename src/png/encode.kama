@@ -15,7 +15,7 @@
 // libpng's order: IHDR, cLLI, mDCV, cICP, iCCP, sRGB, gAMA, cHRM, eXIf, IDAT, IEND.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::compress::zlib::ZlibWriter, std::compress::deflate::DeflateLevel, std::io::IoError, std::io::Writer,
     std::io::Unfinished, std::io::StringWriter,
     std::digest::crc32::crc32,
@@ -53,7 +53,7 @@ fn void put16(ref DynamicArray<uint8> b, uint16 v) {
 
 // One chunk onto `file`: its length, its type, its data, and the CRC-32 of its type and data. The data is at most 2³¹ − 1
 // bytes, which every caller holds to.
-fn void putChunk(ref DynamicArray<uint8> file, uint32 kind, ConstView<uint8> data) {
+fn void putChunk(ref DynamicArray<uint8> file, uint32 kind, View<const uint8> data) {
     put32(b: ref file, v: cast<uint32>(data.length()));
     isize start = file.length();
     put32(b: ref file, v: kind);
@@ -74,7 +74,7 @@ type resource IdatSink implements Writer {
         this.count = 0;
     }
 
-    public fn Result<isize, IoError> write(ConstView<uint8> bytes) {
+    public fn Result<isize, IoError> write(View<const uint8> bytes) {
         isize n = bytes.length();
         isize i = 0;
         while (i < n) {
@@ -103,7 +103,7 @@ type resource IdatSink implements Writer {
 }
 
 // Row `y` of 8-bit samples as PNG holds it: the first `written` of each pixel's `held` samples.
-fn void rowOf8(ConstView<uint8> s, isize y, isize w, isize held, isize written, ref FixedArray<uint8> row) {
+fn void rowOf8(View<const uint8> s, isize y, isize w, isize held, isize written, ref FixedArray<uint8> row) {
     isize from = y * w * held;
     isize at = 0;
     for (isize x = 0; x < w; x = x + 1) {
@@ -114,7 +114,7 @@ fn void rowOf8(ConstView<uint8> s, isize y, isize w, isize held, isize written, 
 }
 
 // Row `y` of 16-bit samples as PNG holds it: the first `written` of each pixel's `held` samples, big-endian.
-fn void rowOf16(ConstView<uint16> s, isize y, isize w, isize held, isize written, ref FixedArray<uint8> row) {
+fn void rowOf16(View<const uint16> s, isize y, isize w, isize held, isize written, ref FixedArray<uint8> row) {
     isize from = y * w * held;
     isize at = 0;
     for (isize x = 0; x < w; x = x + 1) {
@@ -177,7 +177,7 @@ fn int32 kindOf(Filter filter) {
 }
 
 // Every byte onto the deflater; false when it fails, which a sink in memory never does.
-fn bool deflate(ref ZlibWriter<IdatSink> z, ConstView<uint8> bytes) {
+fn bool deflate(ref ZlibWriter<IdatSink> z, View<const uint8> bytes) {
     isize off = 0;
     while (off < bytes.length()) {
         Result<isize, IoError> r = z.write(bytes: bytes.slice(from: off, count: bytes.length() - off));
@@ -331,7 +331,7 @@ fn int64 colourChunks(const ref Image image, uint8 colourType, ref Chunks c) {
 }
 
 // The bytes as a zlib stream deflated at `level`; empty if the deflater failed, which in memory it does not.
-fn DynamicArray<uint8> zlibOf(ConstView<uint8> bytes, DeflateLevel level) {
+fn DynamicArray<uint8> zlibOf(View<const uint8> bytes, DeflateLevel level) {
     ZlibWriter<StringWriter> z = ZlibWriter.make(sink: StringWriter.make(), level: level);
     isize off = 0;
     while (off < bytes.length()) {

@@ -6,7 +6,7 @@
 // 16 bits or fewer matches it warns (JWRN_HUFF_BAD_CODE) and reads the symbol 0 on. The reader does the same, and
 // says so (`overran`, `bad`), for its caller to refuse the file (AGENTS.image.md § Decided, 9).
 
-import { std::collections::ConstView, std::collections::FixedArray };
+import { std::collections::View, std::collections::FixedArray };
 
 export { HuffTables, BitReader, extend, NATURAL };
 
@@ -46,7 +46,7 @@ type resource HuffTables {
     public const fn bool has(isize slot) { return this.defined[slot]; }
 
     // A DHT's table for `slot`: its counts of each length (`counts[1]` to `counts[16]`) and its symbols.
-    public fn void define(isize slot, const ref InlineArray<int32>#(17) lengths, ConstView<uint8> values) {
+    public fn void define(isize slot, const ref InlineArray<int32>#(17) lengths, View<const uint8> values) {
         this.defined[slot] = true;
         for (isize l = 0; l < 17; l = l + 1) { this.counts[slot * 17 + l] = lengths[l]; }
         for (isize i = 0; i < 256; i = i + 1) { this.symbols[slot * 256 + i] = i < values.length() ? values[i] : 0; }
@@ -158,7 +158,7 @@ type resource HuffTables {
 
     // The next symbol of slot's code from `r`, as HUFF_DECODE and jpeg_huff_decode read it: 0, and `r.bad` set, where
     // no code of 16 bits or fewer matches.
-    public const fn int32 decode(ref BitReader r, ConstView<uint8> bytes, isize slot) {
+    public const fn int32 decode(ref BitReader r, View<const uint8> bytes, isize slot) {
         int32 peeked = r.peek(bytes: bytes, size: 8);
         int32 hit = this.lookup[slot * 256 + cast<isize>(peeked)];
         int32 length = hit >> 8;
@@ -215,7 +215,7 @@ type resource BitReader {
     public const fn bool bad() { return this.badCode; }
     public fn void markBad() { if (!this.ran) { this.badCode = true; } }
 
-    fn void fill(ConstView<uint8> bytes) {
+    fn void fill(View<const uint8> bytes) {
         isize n = bytes.length();
         while (this.count <= 48 && !this.stopped) {
             if (this.next >= n) {
@@ -249,7 +249,7 @@ type resource BitReader {
     }
 
     // The next `size` bits (1 to 16), not used yet: past the scan's end, zeros.
-    public fn int32 peek(ConstView<uint8> bytes, int32 size) {
+    public fn int32 peek(View<const uint8> bytes, int32 size) {
         if (this.count < size) { this.fill(bytes: bytes); }
         if (this.count >= size) {
             return cast<int32>((this.held >> cast<uint64>(this.count - size)) & ((1ui64 << cast<uint64>(size)) - 1));
@@ -270,7 +270,7 @@ type resource BitReader {
     }
 
     // The next `size` bits (0 to 16), used.
-    public fn int32 bits(ConstView<uint8> bytes, int32 size) {
+    public fn int32 bits(View<const uint8> bytes, int32 size) {
         if (size == 0) { return 0; }
         int32 v = this.peek(bytes: bytes, size: size);
         this.skip(size: size);
@@ -283,7 +283,7 @@ type resource BitReader {
     // RST`expected` read past, with any fill bytes 0xFF before it. False where the marker found is another or the file
     // ended first, each of which libjpeg-turbo warns of and reads on past (JWRN_MUST_RESYNC, JWRN_JPEG_EOF), and `end()`
     // is where, the marker's 0xFF or the file's length.
-    public fn bool restart(ConstView<uint8> bytes, int32 expected) {
+    public fn bool restart(View<const uint8> bytes, int32 expected) {
         this.finish(bytes: bytes);
         this.count = 0;
         this.held = 0;
@@ -299,7 +299,7 @@ type resource BitReader {
 
     // Where the scan's data ends, once its last block is read: the marker after it, or the file's end, any whole bytes
     // between its coded data and the marker read past, as libjpeg-turbo reads them (§ Decided, 9, 2026-12-26).
-    public fn isize finish(ConstView<uint8> bytes) {
+    public fn isize finish(View<const uint8> bytes) {
         while (!this.stopped) {
             this.count = 0;
             this.held = 0;

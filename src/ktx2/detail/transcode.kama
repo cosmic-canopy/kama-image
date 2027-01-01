@@ -1,7 +1,7 @@
 // A plan carried out on this thread, by Basis Universal's transcoder (csrc/basisseam.cpp).
 
 import {
-    std::collections::ConstView, std::collections::FixedArray,
+    std::collections::View, std::collections::FixedArray,
     image::ImageError, image::TextureData,
     Plan,
 };
@@ -9,10 +9,10 @@ import {
 export { transcode };
 
 extern "basisseam.h";
-extern fn int32 basisseam_transcode(UnsafeConstPtr<uint8> file, UnsafeConstPtr<int64> plan, UnsafePtr<uint8> into);
+extern fn int32 basisseam_transcode(UnsafePtr<const uint8> file, UnsafePtr<const int64> plan, UnsafePtr<uint8> into);
 
 // The texture `plan` makes of `bytes`, the file it was made of.
-unsafe fn Result<TextureData, ImageError> transcode(ConstView<uint8> bytes, const ref Plan plan) {
+unsafe fn Result<TextureData, ImageError> transcode(View<const uint8> bytes, const ref Plan plan) {
     FixedArray<uint8> texture = FixedArray.make(size: plan.bytes());
     int32 code = 0;
     borrow plan.steps() as steps { code = basisseam_transcode(file: bytes.dataPtr(), plan: steps.dataPtr(), into: texture.dataPtrMut()); }

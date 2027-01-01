@@ -16,7 +16,7 @@
 // whether an ICC profile is embedded, its APP2s numbered as jpeg_read_icc_profile assembles them (src/jdicc.c).
 
 import {
-    std::collections::ConstView, std::collections::FixedArray,
+    std::collections::View, std::collections::FixedArray,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
     image::ImageFormat, image::ImageInfo,
 };
@@ -97,10 +97,10 @@ fn Result<JpegHeader, ImageError> refused(ImageErrorKind kind, isize at) {
     return Result::Err(error: ImageError.make(kind: kind, at: cast<int64>(at), chunk: 0));
 }
 
-fn isize be16(ConstView<uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
+fn isize be16(View<const uint8> b, isize at) { return (cast<isize>(b[at]) << 8) | cast<isize>(b[at + 1]); }
 
 // Whether `b` holds `text` and a 0 byte at `at`.
-fn bool named(ConstView<uint8> b, isize at, const ref string text) {
+fn bool named(View<const uint8> b, isize at, const ref string text) {
     isize i = 0;
     bool same = true;
     borrow text.bytes() as t {
@@ -113,7 +113,7 @@ fn bool named(ConstView<uint8> b, isize at, const ref string text) {
 }
 
 // The header of the JPEG in `bytes`, to its frame header.
-fn Result<JpegHeader, ImageError> readHeader(ConstView<uint8> bytes) {
+fn Result<JpegHeader, ImageError> readHeader(View<const uint8> bytes) {
     isize n = bytes.length();
     if (n < 1) { return refused(kind: ImageErrorKind::Truncated, at: n); }
     if (bytes[0] != 0xFF) { return refused(kind: ImageErrorKind::Signature, at: 0); }

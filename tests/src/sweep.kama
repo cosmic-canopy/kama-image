@@ -13,7 +13,7 @@
 // filters, the palette, the colour chunks) never meets a broken file. A flip in a length or a CRC is left as it is.
 
 import {
-    core::println, std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    core::println, std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::View,
     std::digest::crc32::Crc32,
     std::time::monotonicNow, std::time::Instant,
     image::Image, image::ImageError, image::ImageErrorKind, image::DecodeOptions, image::png::decode,
@@ -61,7 +61,7 @@ fn ImageError refusalOf(const ref Result<Image, ImageError> r) {
 // "" when the header read of `bytes` agrees with its decode, refused as `de` unless `decoded` (AGENTS.image.md § Decided,
 // 6): refused the same, kind, byte and chunk, where the header read refuses it, and where only the decode refuses it, at
 // or past the first IDAT. Else how they differ.
-fn string disagreement(ConstView<uint8> bytes, const ref DecodeOptions options, bool decoded, const ref ImageError de) {
+fn string disagreement(View<const uint8> bytes, const ref DecodeOptions options, bool decoded, const ref ImageError de) {
     Result<PngHeader, ImageError> hr = readHeader(bytes: bytes, options: options);
     return match (hr) {
         case Ok(value: h): decoded || de.at() < 0 || de.at() >= h.dataOffset() ? "" : "its header read, where the decode refuses it before the data";
@@ -143,7 +143,7 @@ fn void sweep(ref Run run, const ref Table t, isize part, isize parts) {
 }
 
 // A JPEG as a request answers it at its first poll, which natively is never Pending.
-fn Result<Image, ImageError> askJpeg(ConstView<uint8> bytes, const ref DecodeOptions options) {
+fn Result<Image, ImageError> askJpeg(View<const uint8> bytes, const ref DecodeOptions options) {
     DecodeRequest r = request(bytes: bytes, options: options);
     DecodeStatus s = r.poll();
     return match (give s) {
@@ -169,7 +169,7 @@ fn uint32 sumOf(const ref Image img) {
 // `partial`, none of it missing. One refused for anything but its end is refused the same with it, and one refused for
 // its end decodes with it, or is refused for its end too. Else how they differ.
 // `sum` is the first picture's CRC-32.
-fn string jpegDisagreement(ConstView<uint8> bytes, const ref Result<Image, ImageError> plain, uint32 sum,
+fn string jpegDisagreement(View<const uint8> bytes, const ref Result<Image, ImageError> plain, uint32 sum,
                            const ref Result<Image, ImageError> partial) {
     Result<JpegHeader, ImageError> hr = readJpegHeader(bytes: bytes);
     ImageError pe = refusalOf(r: plain);

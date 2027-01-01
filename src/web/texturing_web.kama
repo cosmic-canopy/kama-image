@@ -4,13 +4,13 @@ file @compileFor(ARCH_WASM32);
 // answer (texturing_native.kama).
 
 import {
-    std::collections::ConstView, std::collections::FixedArray,
+    std::collections::View, std::collections::FixedArray,
     image::TextureData, image::ImageError, image::ktx2::detail::Plan, image::ktx2::detail::transcode,
 };
 export { Texturing };
 
 extern "ktx2seam.h";
-extern fn int32 ktx2seam_web_ask(UnsafeConstPtr<uint8> file, int32 size, UnsafeConstPtr<int64> plan, int32 steps, int32 bytes);
+extern fn int32 ktx2seam_web_ask(UnsafePtr<const uint8> file, int32 size, UnsafePtr<const int64> plan, int32 steps, int32 bytes);
 extern fn int32 ktx2seam_web_state(int32 id);
 extern fn int32 ktx2seam_web_code(int32 id);
 extern fn void ktx2seam_web_take(int32 id, UnsafePtr<uint8> into, int32 bytes);
@@ -23,7 +23,7 @@ type resource Texturing {
     isize size;
     Plan plan;
 
-    public unsafe ctor of(ConstView<uint8> file, Plan plan) {
+    public unsafe ctor of(View<const uint8> file, Plan plan) {
         int32 number = 0;
         borrow plan.steps() as steps {
             number = ktx2seam_web_ask(file: file.dataPtr(), size: cast<int32>(file.length()), plan: steps.dataPtr(),

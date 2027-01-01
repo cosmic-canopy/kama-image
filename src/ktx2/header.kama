@@ -19,7 +19,7 @@
 // once.
 
 import {
-    std::collections::ConstView,
+    std::collections::View,
     image::ImageError, image::ImageErrorKind, image::ColorSpace, image::Primaries, image::Transfer,
     image::ImageFormat, image::ImageInfo,
     image::ktx2::detail::fault, image::ktx2::detail::le16, image::ktx2::detail::le32, image::ktx2::detail::le64,
@@ -165,7 +165,7 @@ fn bool hasSrgbVariant(int64 vk) {
 
 // libktx's comparator for E5B9G9R9_UFLOAT_PACK32's basic block from its texel block dimensions on: the dimensions,
 // bytesPlane0 of 4 and the others 0, then its six samples, each colour's mantissa and its shared exponent.
-fn bool e5b9g9r9(ConstView<uint8> b, isize block) {
+fn bool e5b9g9r9(View<const uint8> b, isize block) {
     InlineArray<int64>#(27) want = [0, 4, 0,
         0x00080000, 0, 0, 8448, 0x2004001B, 0, 15, 31,
         0x01080009, 0, 0, 8448, 0x2104001B, 0, 15, 31,
@@ -176,14 +176,14 @@ fn bool e5b9g9r9(ConstView<uint8> b, isize block) {
 
 // A sample of the basic block at `block`: its bit offset, its bits, its channel and its qualifiers.
 fn isize sampleAt(isize block, int64 i) { return block + 24 + 16 * cast<isize>(i); }
-fn int64 bitOffset(ConstView<uint8> b, isize block, int64 i) { return le16(b: b, at: sampleAt(block: block, i: i)); }
-fn int64 bitLength(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 2]) + 1; }
-fn int64 channel(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 15; }
-fn int64 qualifiers(ConstView<uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 0xF0; }
+fn int64 bitOffset(View<const uint8> b, isize block, int64 i) { return le16(b: b, at: sampleAt(block: block, i: i)); }
+fn int64 bitLength(View<const uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 2]) + 1; }
+fn int64 channel(View<const uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 15; }
+fn int64 qualifiers(View<const uint8> b, isize block, int64 i) { return cast<int64>(b[sampleAt(block: block, i: i) + 3]) & 0xF0; }
 
 // dfdutils' reconstructDFDBytesPlane0FromSamples: bytesPlane0 where the DFD gives 0, the deprecated mark of a
 // supercompressed texture.
-fn int64 rebuiltPlane0(ConstView<uint8> b, isize block, int64 count, int64 model) {
+fn int64 rebuiltPlane0(View<const uint8> b, isize block, int64 count, int64 model) {
     if (channel(b: b, block: block, i: 0) == 14) {
         int64 len0 = bitLength(b: b, block: block, i: 0);
         if (count == 1 && len0 == 24) { return 4; }
@@ -214,7 +214,7 @@ fn isize slotOf(int64 ch) {
 
 // dfdutils' interpretDFD's refusals, each KTX_UNSUPPORTED_TEXTURE_TYPE in libktx: where a sample breaks one, or the
 // field that does; none where it reads the DFD.
-fn Optional<ImageError> interpret(ConstView<uint8> b, isize dfd, isize block, int64 count, int64 model) {
+fn Optional<ImageError> interpret(View<const uint8> b, isize dfd, isize block, int64 count, int64 model) {
     ImageErrorKind no = ImageErrorKind::Unsupported;
     if (count == 0) { return Optional::Some(value: fault(kind: no, at: cast<int64>(dfd + 10))); }
     if (b[block + 17] != 0 || b[block + 18] != 0 || b[block + 19] != 0) {
@@ -323,7 +323,7 @@ fn Optional<ImageError> interpret(ConstView<uint8> b, isize dfd, isize block, in
 }
 
 // Whether the key of `length` bytes at `at` is `name`.
-fn bool keyIs(ConstView<uint8> b, isize at, isize length, const ref string name) {
+fn bool keyIs(View<const uint8> b, isize at, isize length, const ref string name) {
     if (length != name.length()) { return false; }
     for (isize i = 0; i < length; i = i + 1) { if (b[at + i] != name[i]) { return false; } }
     return true;
@@ -332,7 +332,7 @@ fn bool keyIs(ConstView<uint8> b, isize at, isize length, const ref string name)
 // The channels, bits and alpha of the image the DFD describes: by its samples' channels for an uncompressed format, a
 // channel's samples one after another adding up, and by its model and the Khronos Data Format specification's channel
 // ids for a block format (AGENTS.image.md § Decided, 6).
-fn void channelsOf(ConstView<uint8> b, isize block, int64 count, int64 model, ref Ktx2Header h) {
+fn void channelsOf(View<const uint8> b, isize block, int64 count, int64 model, ref Ktx2Header h) {
     bool seen1 = false;
     bool seen15 = false;
     InlineArray<bool>#(16) seen = [false, false, false, false, false, false, false, false,
@@ -382,7 +382,7 @@ fn void channelsOf(ConstView<uint8> b, isize block, int64 count, int64 model, re
 
 // The facts of the KTX2 in `bytes`, its header, level index, DFD, key/value data and supercompression global data read
 // and checked as libktx checks them, and none of its levels' data.
-fn Result<Ktx2Header, ImageError> readHeader(ConstView<uint8> bytes) {
+fn Result<Ktx2Header, ImageError> readHeader(View<const uint8> bytes) {
     isize n = bytes.length();
     int64 size = cast<int64>(n);
     // The identifier, «KTX 20»\r\n\x1A\n; a KTX 1 file's, «KTX 11», is one this package does not read.

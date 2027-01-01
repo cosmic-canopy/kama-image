@@ -3,13 +3,13 @@ file @compileFor(ARCH_WASM32);
 // polled until its samples are here. A request's web half (src/request.kama); natively a request holds none
 // (decoding_native.kama).
 
-import { std::collections::ConstView, std::collections::FixedArray };
+import { std::collections::View, std::collections::FixedArray };
 export { Picture, PictureState };
 
 extern "imageseam.h";
 extern fn int32 imageseam_web_new(int32 size);
-extern fn void imageseam_web_piece(int32 id, UnsafeConstPtr<uint8> from, int32 size);
-extern fn void imageseam_web_decode(int32 id, UnsafeConstPtr<cchar> type, int32 width, int32 height);
+extern fn void imageseam_web_piece(int32 id, UnsafePtr<const uint8> from, int32 size);
+extern fn void imageseam_web_decode(int32 id, UnsafePtr<const cchar> type, int32 width, int32 height);
 extern fn int32 imageseam_web_state(int32 id);
 extern fn void imageseam_web_take(int32 id, UnsafePtr<uint8> into, int32 size, int32 channels);
 extern fn void imageseam_web_drop(int32 id);
@@ -32,7 +32,7 @@ type resource Picture {
     unsafe ~Picture() { imageseam_web_drop(id: this.id); }
 
     // The file's next bytes, copied.
-    public unsafe fn void add(ConstView<uint8> piece) {
+    public unsafe fn void add(View<const uint8> piece) {
         imageseam_web_piece(id: this.id, from: piece.dataPtr(), size: cast<int32>(piece.length()));
     }
     // The browser asked, for a file of the media type `type`.

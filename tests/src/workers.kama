@@ -5,7 +5,7 @@
 // it is asked for.
 
 import {
-    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::ConstView,
+    std::fs::readFile, std::io::IoError, std::collections::DynamicArray, std::collections::View,
     std::memory::Owned, std::memory::Shared, std::digest::crc32::crc32,
     std::time::Instant, std::time::monotonicNow,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::DecodeOptions, image::DecodeRequest,
@@ -66,7 +66,7 @@ fn void held(ref Run run, const ref string name, const ref string got, const ref
 }
 fn void counted(ref Run run, const ref string name, int64 got, int64 want) { held(run: ref run, name: name, got: "${got}", want: "${want}"); }
 
-fn DecodeRequest asked(bool png, ConstView<uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
+fn DecodeRequest asked(bool png, View<const uint8> bytes, const ref DecodeOptions options, Shared<Workers> workers) {
     return png ? pngRequestOn(bytes: bytes, options: options, workers: give workers)
                : requestOn(bytes: bytes, options: options, workers: give workers);
 }

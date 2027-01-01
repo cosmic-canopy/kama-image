@@ -3,7 +3,7 @@
 // carries written back and decoded again; and what is refused as `Metadata`, with the chunk it is about.
 
 import {
-    std::collections::DynamicArray, std::collections::FixedArray, std::collections::ConstView,
+    std::collections::DynamicArray, std::collections::FixedArray, std::collections::View,
     std::compress::zlib::ZlibReader, std::io::BufReader, std::io::SliceReader, std::io::IoError,
     std::digest::crc32::crc32,
     image::Image, image::ImageError, image::ImageErrorKind, image::PixelFormat, image::AlphaMode, image::ColorSpace,
@@ -15,7 +15,7 @@ import {
 
 export { encodeColourCases };
 
-fn uint32 word(ConstView<uint8> b, isize at) {
+fn uint32 word(View<const uint8> b, isize at) {
     return (cast<uint32>(b[at]) << 24) | (cast<uint32>(b[at + 1]) << 16) | (cast<uint32>(b[at + 2]) << 8) | cast<uint32>(b[at + 3]);
 }
 
