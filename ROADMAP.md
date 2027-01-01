@@ -11,7 +11,7 @@ and the history is the git log.
 > **`IMG-<n>` is a permanent id, not a position.** It is assigned once, from the counter below, which the same edit
 > bumps; it is never reused or renumbered, and a shipped row's id retires with it.
 
-**Next id: IMG-18**
+**Next id: IMG-19**
 
 **Several machines work this list,** as kama's and kyoten's (the owner, 2026-12-08: "claiming tasks before
 pushing. We have been doing that on kama"). A row one of them is building starts with *Claimed: <machine>,
@@ -29,6 +29,7 @@ decoding and § KTX2's decode.
 
 | id | item | why |
 |---|---|---|
+| IMG-18 | *Claimed: Windows box, 2027-01-01, every `@kama` package at once.* **kama's `const` rules**: the pin past kama's KR-532, its retired names respelled, kyoten's KYR-107 | [kyoten's row](https://github.com/cosmic-canopy/kyoten/blob/main/docs/ROADMAP.md) |
 | IMG-3 | **Coverage-guided fuzzing, a stopgap**: libFuzzer over the emitted C on Linux, until kama's KR-205 replaces it | [detail](ROADMAP_DETAIL.md#fuzz) |
 
 ## LATER: the formats `@kama/graphics` pulls, in its order
