@@ -29,7 +29,6 @@ decoding and § KTX2's decode.
 
 | id | item | why |
 |---|---|---|
-| IMG-18 | *Claimed: Windows box, 2027-01-01, every `@kama` package at once.* **kama's `const` rules**: the pin past kama's KR-532, its retired names respelled, kyoten's KYR-107 | [kyoten's row](https://github.com/cosmic-canopy/kyoten/blob/main/docs/ROADMAP.md) |
 | IMG-3 | **Coverage-guided fuzzing, a stopgap**: libFuzzer over the emitted C on Linux, until kama's KR-205 replaces it | [detail](ROADMAP_DETAIL.md#fuzz) |
 
 ## LATER: the formats `@kama/graphics` pulls, in its order

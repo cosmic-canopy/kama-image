@@ -2,7 +2,7 @@
   "name": "unasked",
   "version": "0.1.0",
   "kind": "executable",
-  "kama": ">=0.9.1111",
+  "kama": ">=0.9.1523",
   "description": "A program that could ask for a KTX2 and never does, or with NEVER_COULD imports none: what the transcoder adds to a page that does not reach it",
   "entry": "src/main.kama",
   "flags": { "NEVER_COULD": {} },

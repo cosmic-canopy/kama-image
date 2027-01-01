@@ -5,6 +5,12 @@ package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **It needs kama 0.9.1523 or later,** for kama's `const` rules (its KR-532): `ConstView<uint8>` is spelled
+  `View<const uint8>` there, and no compiler reads both spellings. The types are the ones they were, so a program
+  that names none of them changes nothing but its compiler.
+
 ## [0.1.4] — 2026-12-27
 
 ### Added

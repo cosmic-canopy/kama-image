@@ -10,7 +10,7 @@ names no engine and needs no GPU, so a tool, a server, a content pipeline and a 
 kama pkg add kama.json @kama/image --version ^0.1.4     # from the official registry, registry.kama-lang.org
 ```
 
-Needs **kama ≥ 0.9.1111**, declared as `"kama": ">=0.9.1111"` in the manifest, so an older compiler is refused by name
+Needs **kama ≥ 0.9.1523**, declared as `"kama": ">=0.9.1523"` in the manifest, so an older compiler is refused by name
 rather than failing inside the source.
 
 ```kama
