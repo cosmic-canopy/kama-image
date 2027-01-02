@@ -25,4 +25,4 @@
 # (0.9.1525). No source changed, and the whole gate is green on it, on the Mac. The manifests' minimum stays 0.9.1523, where
 # a bump raises it: every test passes on both, and the packages beside this one still build there until they move.
 KAMA_VERSION=0.10.0
-KAMA_BUILD=g13895f30e
+KAMA_BUILD=g13895f30
