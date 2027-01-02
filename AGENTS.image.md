@@ -29,7 +29,8 @@ PNG, JPEG, WebP and KTX2, with `image::header::readHeader`, for `@kama/graphics`
 `@kama/graphics`' goldens, can write and read PNGs. kama ruled it a first-party package on 2026-11-14, as it ruled `@kama/graphics` one (KR-309), and 0.1.0 is
 published (2026-12-06). 0.1.1, the header reads, is published (2026-12-21, tagged `v0.1.1`). 0.1.3,
 JPEG's decode and decode jobs (§ Decided, 10), is published (2026-12-27, tagged `v0.1.3`), and so is 0.1.4, KTX2's
-decode (IMG-5; § Decided, 11 and 12), the same day (tagged `v0.1.4`), from the Mac (§ Build).
+decode (IMG-5; § Decided, 11 and 12), the same day (tagged `v0.1.4`), from the Mac (§ Build). 0.1.5, on kama's `const`
+rules, is published (2027-01-02, tagged `v0.1.5`), from the Mac.
 
 **A short design pass comes before any code,** as `@kama/graphics`' and `@kama/audio`'s did. Each question is measured
 first where it can be, then asked of the owner in full: the problem, an example, the options and the production

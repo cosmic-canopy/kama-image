@@ -20,5 +20,9 @@
 # the owner: "This session, all seven"), since no compiler reads both spellings. What moved for this package: kama's
 # KR-532 (0.9.1421 to 0.9.1514). `UnsafeConstPtr<T>` is `UnsafePtr<const T>`, C's `const void*` `UnsafePtr<const void>`
 # and `ConstView<T>` `View<const T>`; and what is read through a `const` place is its read-only form, a handle too.
-KAMA_VERSION=0.9.1523
-KAMA_BUILD=ge6635a99
+# 2027-01-02: 0.9.1523 -> 0.10.0 (13895f30), kama's release, its tag v0.10.0, for publishing 0.1.5: 15 commits, none of them the
+# language or the manifest: fibers and wakers on macOS, a loop over a field's bytes (0.9.1524), a rebuild that compiles nothing
+# (0.9.1525). No source changed, and the whole gate is green on it, on the Mac. The manifests' minimum stays 0.9.1523, where
+# a bump raises it: every test passes on both, and the packages beside this one still build there until they move.
+KAMA_VERSION=0.10.0
+KAMA_BUILD=g13895f30e
